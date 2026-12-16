@@ -280,17 +280,21 @@ class TranscriptTitles:
 
     @staticmethod
     def _last_title(chunk: bytes) -> str:
-        title = ""
+        """The name you gave the chat (Rename, a "custom-title" line) when there is one, else Claude's own: the one
+        its tab in Cursor shows, so a reply sent from the beaver finds that tab (Sahar, Dec 16)."""
+        titles = {"aiTitle": "", "customTitle": ""}
         for line in chunk.split(b"\n"):
-            if b'"ai-title"' not in line:
+            if b'"ai-title"' not in line and b'"custom-title"' not in line:
                 continue
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue
-            found = entry.get("aiTitle") if isinstance(entry, dict) else None
-            if isinstance(found, str) and found.strip():
-                title = " ".join(found.split())
+            for key in titles:
+                found = entry.get(key) if isinstance(entry, dict) else None
+                if isinstance(found, str) and found.strip():
+                    titles[key] = " ".join(found.split())
+        title = titles["customTitle"] or titles["aiTitle"]
         return title if len(title) <= TITLE_CHARS else title[: TITLE_CHARS - 3].rstrip() + "..."
 
 

@@ -1326,7 +1326,7 @@ def create_watch_app(
         # helper is not built. Both need macOS Accessibility for the app that runs the lab, once.
         if source == "claude" and AUTO_SEND:
             size_before = await asyncio.to_thread(file_size, claude.paths().get(sid))
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(0.5)  # ax_send itself waits up to 8 s for the chat's box to load
             prefix = watcher.names("claude").get(sid, "")  # the full title: ax_send matches all Cursor shows of it
             if AX_SEND.exists():
                 process = await asyncio.create_subprocess_exec(
@@ -1337,7 +1337,7 @@ def create_watch_app(
                     "/usr/bin/osascript", "-e", PASTE_AND_SEND, tab_prefix(prefix), text.strip()[:24],
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
-                out, err = await asyncio.wait_for(process.communicate(), 15)
+                out, err = await asyncio.wait_for(process.communicate(), 20)
             except asyncio.TimeoutError:
                 process.kill()
                 out, err = b"refused: timed out", b""

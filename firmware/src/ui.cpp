@@ -42,7 +42,10 @@ constexpr uint32_t kBlinkFrames = 32;
 constexpr uint32_t kDeltaMs = 1500, kListMs = 30000, kFedMs = 2000;
 constexpr uint32_t kFedFlashMs = 250;
 constexpr int kPatPeak = 7;
-constexpr uint32_t kPatMs = (24 + 1) * kFrameMs;  // keep frame 24 at 3 s for one tick (Dec 15)
+// The belly pat and its confetti play at half speed, twice as long, 6 s in all: at full speed it was over before you
+// noticed it (Sahar, Dec 16). Its pose, confetti and "+1" run on the pat's own clock, still drawn every 125 ms.
+constexpr uint32_t kPatSlow = 2;
+constexpr uint32_t kPatMs = (24 + 1) * kFrameMs * kPatSlow;  // keep frame 24 on screen for one pose (Dec 15)
 constexpr uint32_t kDimMs = 60000;
 constexpr uint8_t kBrightness = 140;
 constexpr uint8_t kDimBrightness = 22;
@@ -103,15 +106,19 @@ Effect biteEffect, deltaEffect, listWindow;
 
 struct FedEffect : Effect {
   uint32_t queuedAt = 0;
-  uint32_t frame = 0;
+  uint32_t tick = 0;   // 125 ms screen ticks since the pat began
+  uint32_t age = 0;    // ms on the pat's own clock (kPatSlow times slower than real time)
+  uint32_t frame = 0;  // the pose, one per kFrameMs of the pat's clock
   int previousLit = -1;
   bool soundPending = false;
 
   int showFrame(uint32_t now) {
     if (pending && now - queuedAt > 60000) *this = {};
-    if (pending && now - queuedAt >= kPatPeak * kFrameMs) soundPending = false;
+    if (pending && now - queuedAt >= kPatPeak * kFrameMs * kPatSlow) soundPending = false;
     if (!show(now, kPatMs)) return -1;
-    frame = (now - *start) / kFrameMs;
+    tick = (now - *start) / kFrameMs;
+    age = tick * kFrameMs / kPatSlow;
+    frame = age / kFrameMs;
     return frame;
   }
 } fedEffect;
@@ -174,7 +181,7 @@ void ui::pollFedSound(const Board& board) {
     return;
   }
   const bool visible = shownLayout == Layout::Face && !fedEffect.pending && fedEffect.start;
-  const uint32_t frame = visible ? fedEffect.frame : (millis() - fedEffect.queuedAt) / kFrameMs;
+  const uint32_t frame = visible ? fedEffect.frame : (millis() - fedEffect.queuedAt) / (kFrameMs * kPatSlow);
   if (frame < kPatPeak) return;
   // A slow frame can skip the first tick of the flash. Never retry over speech (Dec 15).
   fedEffect.soundPending = false;
@@ -264,7 +271,7 @@ bool ui::beaverFrameDue(uint32_t now, uint32_t lastFrame, bool normalDue) {
   if (shownLayout == Layout::Other || shownLayout == Layout::Board) return normalDue;
   // A burst can start halfway through a blink tick. Pace it from its own first frame (Dec 15).
   if (shownLayout == Layout::Face && fedEffect.start)
-    return (now - *fedEffect.start) / kFrameMs != fedEffect.frame;
+    return (now - *fedEffect.start) / kFrameMs != fedEffect.tick;
   if (dimmed && now - lastFrame < 1000) return false;
   if (restUntil && !tapMarkShown(now)) return static_cast<int32_t>(now - *restUntil) >= 0;
   // A 150 ms slide frame can skip the entire one-frame blink (Dec 15).
@@ -657,7 +664,7 @@ ui::Box fedLabelBox() {
 }
 
 uint32_t burstAge(int frame) {
-  return frame < kPatPeak ? kFedMs : (frame - kPatPeak) * kFrameMs;
+  return frame < kPatPeak ? kFedMs : fedEffect.age - kPatPeak * kFrameMs;
 }
 
 // Small staggered arcs behind the beaver. Calculate from elapsed time so a slow frame can't stall a piece.

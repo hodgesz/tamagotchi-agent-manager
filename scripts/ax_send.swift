@@ -80,13 +80,14 @@ func key(_ code: CGKeyCode, command: Bool = false, option: Bool = false, noText:
 
 /// The box holds nothing you typed. An empty composer reports its grey hint ("⌘ Esc to focus or unfocus Claude",
 /// "Queue another message…") as its value (Dec 3: taken for a draft), so the hint counts as empty.
-/// The hints come from the extension's own composer (webview/index.js, Claude Code 2.1.335).
+/// The hints come from the extension's own composer (webview/index.js, Claude Code 2.1.335). Since Dec 16 it reads
+/// "Ask Claude. ⌘ Esc to focus or unfocus Claude", 44 characters, which the old 40 limit took for a draft.
 let hints: Set<String> = ["Listening…", "Queue another message…", "Reply to Claude", "Ask Claude to edit",
                           "Ask Claude to plan", "Ask Claude to edit…"]
 func isEmpty(_ box: AXUIElement) -> Bool {
     let value = normalized(text(box, "AXValue") ?? "")
     if value.isEmpty || hints.contains(value) { return true }
-    if value.hasSuffix(" to focus or unfocus Claude") || value.hasSuffix(" to attach selected text") { return value.count < 40 }
+    if value.hasSuffix(" to focus or unfocus Claude") || value.hasSuffix(" to attach selected text") { return value.count < 60 }
     if let hint = text(box, "AXPlaceholderValue"), !hint.isEmpty, value == normalized(hint) { return true }
     return false
 }
@@ -173,17 +174,28 @@ func probe() throws {
 func send(prefix: String, words: String) throws {
     guard !prefix.isEmpty, !normalized(words).isEmpty else { throw Refused(why: "no chat name or no words") }
     let (pid, app) = try cursor()
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw Refused(why: "Cursor is not in front") }
-    // Only the window in front: a chat with the same name in another window is not the one just opened.
-    guard let window = element(app, "AXFocusedWindow") else { throw Refused(why: "no Cursor window") }
     // The tab label Cursor shows ("Review the login fl…") must be the start of the chat's full title, using
     // every character it shows, not only the first 14 (Codex review, Dec 3).
-    let matches = inputs(in: window).filter { box in
-        var label = box.tab.trimmingCharacters(in: .whitespaces)
-        while label.hasSuffix("…") || label.hasSuffix(".") { label.removeLast() }
-        label = label.trimmingCharacters(in: .whitespaces)
-        return !label.isEmpty && prefix.hasPrefix(label) && label.count >= min(prefix.count, 12)
+    func matching() -> [Box] {
+        // Only the window in front: a chat with the same name in another window is not the one just opened.
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let window = element(app, "AXFocusedWindow") else { return [] }
+        return inputs(in: window).filter { box in
+            var label = box.tab.trimmingCharacters(in: .whitespaces)
+            while label.hasSuffix("…") || label.hasSuffix(".") { label.removeLast() }
+            label = label.trimmingCharacters(in: .whitespaces)
+            return !label.isEmpty && prefix.hasPrefix(label) && label.count >= min(prefix.count, 12)
+        }
     }
+    // Opening a chat that was not open yet takes a few seconds: Cursor comes to the front and the chat loads its box
+    // (Dec 16: one look at 1.5 s missed it). Nothing is typed until then.
+    var matches = matching()
+    let end = Date().addingTimeInterval(8)
+    while matches.isEmpty && Date() < end {
+        Thread.sleep(forTimeInterval: 0.3)
+        matches = matching()
+    }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw Refused(why: "Cursor is not in front") }
     guard matches.count == 1 else { throw Refused(why: matches.isEmpty ? "that chat's input box is not on screen" : "\(matches.count) chats match that name") }
     let box = matches[0].element
     guard let before = text(box, "AXValue") else { throw Refused(why: "the input box cannot be read") }

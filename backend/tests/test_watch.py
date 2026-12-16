@@ -355,6 +355,16 @@ def test_sessions_are_named_by_their_tab_title_from_the_transcript(tmp_path):
     run(scenario)
 
 
+def test_a_chat_you_renamed_goes_by_your_name_even_as_claude_retitles_it(tmp_path):
+    path = tmp_path / "s.jsonl"
+    lines = [{"type": "ai-title", "aiTitle": "Fix the flaky checkout test"},
+             {"type": "custom-title", "customTitle": "Checkout fixes"},
+             {"type": "ai-title", "aiTitle": "Retry the payment webhook"}]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    assert TranscriptTitles(tmp_path).read(str(path)) == "Checkout fixes"
+    assert TranscriptTitles(tmp_path).read(transcript(tmp_path / "plain.jsonl", "Review the login flow")) == "Review the login flow"
+
+
 def test_transcript_titles_find_the_title_at_either_end_of_a_long_file_and_trim_long_ones(tmp_path):
     titles = TranscriptTitles(tmp_path)
     big = tmp_path / "big.jsonl"
