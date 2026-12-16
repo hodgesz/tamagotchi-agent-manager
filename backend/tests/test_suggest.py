@@ -140,6 +140,7 @@ def test_questions_and_errors_alert_immediately_even_if_the_model_says_nothing()
         w = rig.watcher
         await ClaudeHooks(w, None).handle(STOP)
         assert rig.said[0][1] and rig.states[-1]["card"]["state"] == "waiting"
+        await w.card_away(rig.states[-1]["card"]["id"])
         await w.update("codex", "c", name="app", state="error", message="Tests failed.")
         assert rig.said[1] == ("Codex hit an error on app.", True) and rig.states[-1]["card"]["state"] == "error"
         await asyncio.gather(*w._tasks)

@@ -29,6 +29,8 @@ bool remoteConnected();
 // Prints every network the radio can see (2.4 GHz only) to USB serial.
 void scanWifi();
 bool send(const char* type, const int64_t* id = nullptr, const String* total = nullptr);
+extern bool cardQueue;
+bool sendCardHold(bool on);
 // Set by a board with "ptt_targets": true, cleared when the socket drops: only then does a
 // hold name its target, so an older service (and DevinDash's relay behind it) never sees fields it rejects.
 extern bool pttTargets;

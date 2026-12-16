@@ -150,6 +150,7 @@ struct ChimeCounter {
 ChimeCounter doneChime, needsYouChime;
 std::optional<uint32_t> largestWait;  // across all rows seen on this connection, even after they leave the board
 bool socketUp = false;
+std::optional<bool> cardHoldSent;  // Each socket gets the current hold once, even when it starts off.
 bool everConnected = false;
 bool haveState = false;
 bool localThinking = false;
@@ -193,6 +194,8 @@ ui::Countdown cartTimer;   // Order (0) or Cancel (1) on the cart, counting down
 ui::Countdown panelTimer;  // Open on Mac (1), Hide (2) or Send (kSuggestion) on a row's panel
 String panelKey;           // the chat that countdown is for: rows can move or go away during it
 uint32_t panelWait = 0;    // ... and which state of it the panel showed: a newer "needs you" is never hidden
+String panelSuggestion;
+bool panelPreview = false;
 // The panel as it was last painted (Sol, Dec 10): a board can re-sort or change the rows between a paint and a touch,
 // so a touch acts on the chat and the state you saw, never on whatever row now sits at the same index.
 String panelShownKey;
@@ -436,6 +439,8 @@ void onSpeechFrame(uint32_t id, const uint8_t* data, size_t bytes) {
 void onConnection(bool connected) {
   // net delivers session changes after its WebSocket callback has returned.
   socketUp = connected;
+  cardHoldSent.reset();
+  ui::shownCardId.reset();
   endView();
   micError = talkRow = "";
   writingShown = false;
@@ -592,6 +597,7 @@ void decodeBoard(JsonObjectConst doc) {
     if (net::onLan()) net::setRemote(host.c_str(), host.size());  // learned at home only (security review, Dec 15)
   }
   ui::Board next;
+  next.cardHeld = board.cardHeld;
   next.show = doc["show"] == true;
   const JsonObjectConst beaver = doc["beaver"].as<JsonObjectConst>();
   if (!beaver.isNull()) {
@@ -684,6 +690,7 @@ void decodeBoard(JsonObjectConst doc) {
     JsonObjectConst card = doc["card"].as<JsonObjectConst>();
     if (!card.isNull()) {
       next.card = true;
+      next.cardId = card["id"] | 0u;
       next.cardAgent = card["agent"] | "";
       next.cardTitle = card["title"] | "";
       next.cardStatus = card["status"] | "";
@@ -784,6 +791,7 @@ void onMessage(const uint8_t* payload, size_t length) {
     if (voice.writing() && voice.origin == Origin::General && foodWorking()) endView();
   } else if (type == "board") {
     if (doc["ptt_targets"] == true) net::pttTargets = true;  // until the socket drops (HIDE_BOARD omits it)
+    if (doc["card_queue"] == true) net::cardQueue = true;
     decodeBoard(doc.as<JsonObjectConst>());
   } else if (type == "food") {
     // The lab while DevinDash has the screen: the working screen's facts. A board with show=true ends it.
@@ -1064,7 +1072,7 @@ bool quietMood(Mood mood) {
 bool boardMood(Mood mood) { return quietMood(mood) || mood == Mood::Thinking || mood == Mood::Error; }
 
 bool canSwipe(Mood mood) {
-  return ready() && board.show && !board.card && (idleBoard.count || ui::hasBeaver(board.beaver)) && !localThinking &&
+  return ready() && board.show && !board.cardVisible() && (idleBoard.count || ui::hasBeaver(board.beaver)) && !localThinking &&
          boardMood(mood) && boardMood(state.mood) && gesture.target != Target::Voice && !audio::recording();
 }
 
@@ -1133,6 +1141,17 @@ bool sendCardSuggestion(const ui::Choice& card) {
   return net::sendSuggestion(card.key.c_str(), card.wait);
 }
 
+// A status card already on its way waits here too, even with an older lab (Sahar, Dec 16).
+void updateCardHold() {
+  const bool busy = choice.countdown.running() || panelTimer.running() || choice.pressed >= 0 || panelPressed >= 0 ||
+                    gesture.target == Target::Voice || audio::recording() || voice.writing() ||
+                    (choice.active && choice.compact);
+  if (board.card && board.cardHeld != busy) redraw = true;
+  board.cardHeld = busy;
+  if (!socketUp || !net::cardQueue || cardHoldSent == busy) return;
+  if (net::sendCardHold(busy)) cardHoldSent = busy;
+}
+
 bool paint(uint32_t now, bool force = false) {
   const bool expired = choice.active && choice.timed && static_cast<int32_t>(choice.endsAt - now) <= 0;
   const bool cart = ready() && (state.mood == Mood::Confirm || state.mood == Mood::Ordered);
@@ -1140,10 +1159,23 @@ bool paint(uint32_t now, bool force = false) {
     endView();
   }
   if (voice.writing() && (now - voice.writingAt >= kWritingMs || expired || !ready() || cart ||
-      (voice.origin == Origin::Row && (rowIndex(voice.key) < 0 || board.card)))) {
+      (voice.origin == Origin::Row && rowIndex(voice.key) < 0))) {
     endView();
   }
   if (!micError.isEmpty() && now - micErrorAt >= 2000) micError = "", redraw = true;
+  // Send can outlive the panel. The lab checks the wait even if the row left the board (Sol, Dec 16).
+  if (panelTimer.index == ui::kSuggestion && panelTimer.due(now)) {
+    panelTimer.cancel();
+    const int at = rowIndex(panelKey);
+    const bool current = at < 0 || (board.rows[at].wait == panelWait && board.rows[at].suggestion == panelSuggestion);
+    if (!current) {  // the chat asked or said something new meanwhile: never a silent no (Sol, Dec 16)
+      micFailure("Chat moved on. Not sent");
+      if (rowOpenKey == panelKey) rowOpen = -1;
+    } else if (!panelPreview && !panelKey.isEmpty() && !net::sendSuggestion(panelKey.c_str(), panelWait)) {
+      micFailure("Couldn't send. Retry");
+    } else if (rowOpenKey == panelKey) rowOpen = -1;
+    redraw = true;
+  }
   static bool settlingShown = false;  // a new card's touch guard just ended: its buttons light up now, not a frame later
   const bool settling = (choice.active && choice.settling(now)) ||
                         (!foodShown.isEmpty() && now - foodShownAt < ui::kNewCardMs);  // the food screen's, too
@@ -1200,6 +1232,7 @@ bool paint(uint32_t now, bool force = false) {
     nightShown = false;
   }
   shownRowCount = 0;
+  ui::shownCardId.reset();
   // The cart went away (Cancel on the food working screen counts down with the same timer, index 1).
   if (cartTimer.running() && mood != Mood::Confirm && !(foodWorking() && cartTimer.index == 1)) cartTimer.cancel();
   if (cartTimer.due(now)) {  // Order or Cancel: the undo time ran out
@@ -1300,7 +1333,7 @@ bool paint(uint32_t now, bool force = false) {
     shownId = std::nullopt;
     return screenCurrent;
   }
-  if (rowOpen >= 0 && panelTimer.due(now)) {
+  if (rowOpen >= 0 && panelTimer.index != ui::kSuggestion && panelTimer.due(now)) {
     int at = -1;
     for (int i = 0; i < board.rowCount; ++i) {
       if (board.rows[i].key == panelKey) at = i;
@@ -1308,11 +1341,6 @@ bool paint(uint32_t now, bool force = false) {
     bool sent = true;
     if (at < 0 || panelKey.isEmpty()) {
       // that chat left the board meanwhile: nothing is sent
-    } else if (panelTimer.index == ui::kSuggestion) {
-      const auto& row = board.rows[at];
-      if (!previewShown && row.wait == panelWait && row.suggestion == panelShownSuggestion) {
-        sent = net::sendSuggestion(panelKey.c_str(), panelWait);
-      }
     } else if (panelTimer.index == 1) {
       sent = net::sendOpenRow(panelKey.c_str());
     } else if ((sent = net::sendClearRow(panelKey.c_str(), panelWait)) && board.rows[at].state != ui::RowState::Waiting) {
@@ -1325,7 +1353,7 @@ bool paint(uint32_t now, bool force = false) {
     if (sent) rowOpen = -1;
     else micFailure("Couldn't send. Retry");
   }
-  if (rowOpen < 0) panelTimer.cancel();
+  if (rowOpen < 0 && panelTimer.index != ui::kSuggestion) panelTimer.cancel();
   if (rowOpen >= 0) {  // find the panel's chat again by its key (Codex review, Dec 3); gone from the list: close
     int8_t at = -1;
     for (int i = 0; i < board.rowCount; ++i) {
@@ -1333,8 +1361,8 @@ bool paint(uint32_t now, bool force = false) {
     }
     rowOpen = rowOpenKey.isEmpty() ? rowOpen : at;
   }
-  if (rowOpen >= 0 && (rowOpen >= board.rowCount || (now - rowOpenedAt > kPanelMs && !panelTimer.running()) || board.card ||
-                       !ready())) rowOpen = -1;
+  if (rowOpen >= 0 && (rowOpen >= board.rowCount || (now - rowOpenedAt > kPanelMs && !panelTimer.running()) ||
+                       board.cardVisible() || !ready())) rowOpen = -1;
   if (rowOpen < 0) talkRow = "";  // the talk screen goes with its chat's panel
   if (voice.origin == Origin::Panel && voice.writing() && rowOpen < 0) endView();
   if (rowOpen >= 0 && !cart) {
@@ -1343,9 +1371,6 @@ bool paint(uint32_t now, bool force = false) {
     if (talkRow.isEmpty()) {
       const ui::BoardRow& shown = board.rows[rowOpen];
       const String& suggestion = ui::rowSuggestion(shown, rowOpen);
-      if (panelTimer.index == ui::kSuggestion && (panelWait != shown.wait || panelShownSuggestion != suggestion)) {
-        panelTimer.cancel();
-      }
 #ifdef BEAVER_DEV_CONSOLE
       if (panelTimer.index != ui::kSuggestion) previewShown = rowOpen == 0 && ui::previewingSuggestion();
 #endif
@@ -1575,6 +1600,14 @@ void press(const m5::Touch_Class::touch_detail_t& touch, bool physical) {
     gesture.target = Target::Spent;
     return;
   }
+  // A Send still counting down after its panel closed (a card came up, or its row left the board): a touch
+  // anywhere undoes it, as on the cart, and does nothing else (Sol, Dec 16).
+  if (panelTimer.index == ui::kSuggestion && panelTimer.running() && rowOpen < 0) {
+    panelTimer.cancel();
+    gesture.target = Target::Spent;
+    redraw = true;
+    return;
+  }
   if (handoffAt && voice.origin == Origin::Panel && rowOpen >= 0 && !choice.active) endView();
   if (handoffAt || writingShown || notSentAt) {
     if (handoffAt) endView();
@@ -1649,6 +1682,8 @@ void press(const m5::Touch_Class::touch_detail_t& touch, bool physical) {
     panelKey = key;
     panelWait = panelShownWait;
     if (!panelShownSuggestion.isEmpty() && panelSuggestionBox.contains(touch.x, touch.y)) {
+      panelSuggestion = panelShownSuggestion;
+      panelPreview = previewShown;
       panelTimer.start(ui::kSuggestion, millis());
     } else if (panelPressed == 1 && !key.isEmpty()) panelTimer.start(1, millis(), 0);  // Open on Mac: at once (low risk, Dec 4)
     else if (panelPressed == 2 && hideable && !key.isEmpty()) panelTimer.start(2, millis(), 0);  // Hide: at once
@@ -1844,10 +1879,15 @@ void press(const m5::Touch_Class::touch_detail_t& touch, bool physical) {
     Serial.printf("[bb] no swipe: ready=%d show=%d card=%d pages=%d thinking=%d mood=%d shown=%d rec=%d\n", ready(), board.show,
                   board.card, idleBoard.count, localThinking, static_cast<int>(state.mood), carouselShown,
                   audio::recording());
-    if (board.card && !audible && gesture.target != Target::Voice) {
+    if (ui::shownCardId && !audible && gesture.target != Target::Voice) {
       // The few-second "finished" / "needs you" card: a touch puts it away, so the list and swipes are back at once
       // instead of the touch becoming a recording (Dec 3 user test). The row stays on the list.
-      board.card = false;
+      if (net::cardQueue) {
+        const int64_t id = *ui::shownCardId;
+        net::send("card_away", &id);
+      }
+      if (board.cardId == *ui::shownCardId) board.card = false;
+      ui::shownCardId.reset();
       gesture.target = Target::Spent;
       redraw = true;
       Serial.println("[bb] status card put away");
@@ -1998,7 +2038,7 @@ void release(uint32_t now) {
       choice.shownAt.reset();
       net::sendCard("bring", choice.id.c_str());  // the lab puts it back on top, where answers and speech go
       Serial.println("[bb] card back from later");
-    } else {
+    } else if (panelTimer.index != ui::kSuggestion || board.rows[at].key == panelKey) {
       rowOpen = at;  // a quick tap on a row: its panel, nothing spoken
       rowOpenKey = board.rows[at].key;
       panelShownKey = "";  // until its panel is painted
@@ -2266,6 +2306,7 @@ void loop() {
     foodPagePending = false;
     if (socketUp) net::sendFoodPage(false);
   }
+  updateCardHold();
   pollSpeech();
   const uint32_t now = millis();
   if (speechCount || audio::recording()) ui::activity(now);

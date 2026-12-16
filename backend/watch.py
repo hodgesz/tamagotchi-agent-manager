@@ -163,6 +163,11 @@ class Watcher:
         self._briefed: int | None = None  # sequence number at the last brief
         self._card_seconds = card_seconds
         self._card: dict | None = None
+        # Cards wait their turn (Sahar, Dec 16: a second chat's card replaced the first while he was sending to it):
+        # (sequence, session, wait, state, turn), in order of arrival. One per chat: its newer change replaces it.
+        self._card_queue: list[tuple[int, Session, int, str, float | None]] = []
+        # A beaver is in the middle of something: new cards wait. The device link answers, at once (Sol, Dec 16).
+        self.held: Callable[[], bool] = lambda: False
         self._tasks: set[asyncio.Task] = set()
         # Whether an announcement is spoken: (state, how long the turn ran or None). The card shows either way.
         self._speak_filter = speak_filter
@@ -362,8 +367,10 @@ class Watcher:
             await self.publish()
 
     def take_suggestion(self, key: str, wait: int | None) -> str:
-        """Claim it before delivery so two touches cannot send the same reply twice (Dec 15)."""
-        if wait is None or not self._shown(key, wait):
+        """Claim it before delivery so two touches cannot send the same reply twice (Dec 15). Its chat must still be on
+        that wait, shown or not: the row can drop below the screen's four while its Send counts down (Sol, Dec 16)."""
+        session = self._sessions.get(key)
+        if wait is None or session is None or session.wait != wait:
             return ""
         text = self._suggestions.get((key, wait), "")
         if text:
@@ -427,13 +434,16 @@ class Watcher:
         wait = session.wait  # keep the card tied to this turn across the awaits below (Dec 15)
         self._account(now)
         announce = announce and not quiet
+        # Its card on the screen is old news now (Dec 16): it goes, and the next card in line goes up.
+        stale = moved_or_new and self._card is not None and self._card["key"] == key
         triage = self._triage and announce and state == "finished"
         if (self._suggest and not quiet and not transcript_only and state in ("finished", "waiting")
                 and (key, wait) not in self._suggestions and isinstance(message, str) and message.strip()
                 and (triage or self._shown(key, wait))):
             self._suggestions[key, wait] = ""
             if triage:
-                await self.publish()  # send the quiet row before even an instant verdict can publish its card
+                # send the quiet row before even an instant verdict can publish its card
+                await (self._next_card(self._card["id"]) if stale else self.publish())
             task = asyncio.create_task(self._suggest_reply(session, wait, message, triage=triage, turn=turn))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
@@ -441,35 +451,72 @@ class Watcher:
                 return wait
         if announce:
             await self._announce_change(session, turn)
+        elif stale:
+            await self._next_card(self._card["id"])
         elif changed:
             await self.publish()
         return wait
 
     async def _announce_change(self, session: Session, turn: float | None) -> None:
-        state, wait, line = session.state, session.wait, announcement(session)
+        """A card and its spoken line for this change. They wait their turn, in the order they came, while another
+        chat's card is up or a beaver holds cards back. A chat's newer change replaces its own card, waiting or on
+        screen."""
         self._seq += 1
-        self._events.append((self._seq, session.key, state))
-        self._show_card(session)
-        await self.publish()
-        if state == "finished" and not self._current(session, wait):
-            return
-        if self._speak_filter is None or self._speak_filter(state, turn):
-            await self.announce(line, state)
+        self._events.append((self._seq, session.key, session.state))
+        self._card_queue = [c for c in self._card_queue if c[1].key != session.key]
+        self._card_queue.append((self._seq, session, session.wait, session.state, turn))
+        if self._card is None or self._card["key"] == session.key:
+            await self._next_card(self._card["id"] if self._card else None)
+        else:
+            await self.publish()  # the row changes now, its card waits its turn
 
-    def _show_card(self, session: Session) -> None:
-        """A short-lived card for this change; the next snapshot after it expires drops it."""
-        self._card = {
-            "id": self._seq, "agent": session.agent, "title": session.name,
-            "state": session.state, "status": CARD_STATUS[session.state],
-        }
-        asyncio.get_running_loop().call_later(self._card_seconds, self._expire_card, self._seq)
+    async def _next_card(self, after: int | None) -> None:
+        """Card `after` (None: no card) leaves the screen, and the next waiting card goes up with its line. Nothing
+        happens if another card took its place meanwhile: a timer and a touch for one card advance once (Sol, Dec 16).
+        Cards whose chat moved on since are dropped."""
+        if (self._card["id"] if self._card else None) != after:
+            return
+        self._card = None
+        while self._card_queue and not self.held():
+            seq, session, wait, state, turn = self._card_queue.pop(0)
+            if not (self._current(session, wait) and session.state == state):
+                continue
+            line = announcement(session)  # now: the session can change during the awaits below (Sol, Dec 16)
+            self._card = {
+                "id": seq, "key": session.key, "agent": session.agent, "title": session.name,
+                "state": state, "status": CARD_STATUS[state],
+            }
+            up = lambda: self._card is not None and self._card["id"] == seq  # noqa: E731
+            try:
+                await self.publish()
+                if up() and (self._speak_filter is None or self._speak_filter(state, turn)):
+                    await self.announce(line, state)
+            finally:  # its few seconds start once its line is out, so a long line never eats them (Sol, Dec 16)
+                if up():  # and a line that failed never leaves its card up for good
+                    asyncio.get_running_loop().call_later(self._card_seconds, self._expire_card, seq)
+            return
+        await self.publish()
 
     def _expire_card(self, card_id: int) -> None:
-        if self._card and self._card["id"] == card_id:
-            self._card = None
-            task = asyncio.ensure_future(self._on_state(self.snapshot()))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+        task = asyncio.ensure_future(self._next_card(card_id))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def card_away(self, card_id: int) -> None:
+        """A touch put the card away on the beaver: the next one goes up now."""
+        await self._next_card(card_id)
+
+    async def release_cards(self) -> None:
+        """The beaver is done with what held cards back (`held`): the first waiting card goes up."""
+        if self._card is None:
+            await self._next_card(None)
+
+    def cards_held(self) -> bool:
+        return self.held()
+
+    def card_up(self, key: str) -> bool:
+        """This chat's card is on the screen now, so its line was said (or is being said)."""
+        return self._card is not None and self._card["key"] == key
 
     def set_aside(self, source: str, sid: str, wait: int) -> bool:
         """Hide on a row that needs you: this wait leaves the board, the counts and the reminders until the session
@@ -617,7 +664,7 @@ class Watcher:
             "stage": max((stage_of(now - s.since) for s in ordered if s.state == "waiting"), default=0),
             "kept_waiting": int(self.kept_waiting()),
             "hidden": max(0, len(ordered) - self._max_shown),
-            "card": {k: v for k, v in self._card.items() if k != "id"} if self._card else None,
+            "card": {k: v for k, v in self._card.items() if k != "key"} if self._card else None,
             "sessions": [
                 {
                     "id": s.key, "source": s.source, "agent": s.agent, "tag": s.tag, "name": s.name,

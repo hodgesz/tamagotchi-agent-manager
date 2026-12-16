@@ -67,6 +67,8 @@ def test_transitions_announce_once_and_mood_follows_the_most_urgent_session():
         await w.update("claude", "a", name="app", state="finished")
         assert rig.said == [("Claude Code finished app.", False)]
         await w.update("claude", "b", name="docs", state="waiting", detail="Permission to use Bash")
+        assert len(rig.said) == 1  # its card and line wait while app's card is up
+        await w.card_away(rig.states[-1]["card"]["id"])
         assert rig.said[-1] == ("Claude Code needs you on docs. Permission to use Bash.", True)
         snap = rig.states[-1]
         assert snap["mood"] == "waiting" and snap["caption"] == "1 needs you" and snap["stage"] == 1
@@ -85,8 +87,10 @@ def test_each_change_shows_a_card_for_a_few_seconds_then_the_screen_goes_back():
         await w.update("claude", "a", name="Busy Beaver firmware review and notes", state="working")
         assert rig.states[-1]["card"] is None
         await w.update("claude", "a", name="Busy Beaver firmware review and notes", state="finished")
-        assert rig.states[-1]["card"] == {
-            "agent": "Claude Code", "title": "Busy Beaver firmware review and notes", "state": "finished", "status": "finished",
+        card = rig.states[-1]["card"]
+        assert card == {
+            "id": card["id"], "agent": "Claude Code", "title": "Busy Beaver firmware review and notes", "state": "finished",
+            "status": "finished",
         }
         await asyncio.sleep(0.1)
         assert rig.states[-1]["card"] is None and rig.states[-1]["caption"] == "All done"
@@ -97,6 +101,89 @@ def test_each_change_shows_a_card_for_a_few_seconds_then_the_screen_goes_back():
         assert rig.states[-1]["card"]["status"] == "hit an error"  # the first card's timer must not end the second
         await asyncio.sleep(0.05)
         assert rig.states[-1]["card"] is None
+
+    run(scenario)
+
+
+def test_cards_wait_their_turn_in_order_and_one_whose_chat_moved_on_goes():
+    async def scenario():
+        rig = Rig(card_seconds=0.05)
+        w = rig.watcher
+        for sid in "abcd":
+            await w.update("claude", sid, name=sid, state="working")
+        await w.update("claude", "a", name="a", state="finished")
+        await w.update("claude", "b", name="b", state="finished")
+        await w.update("claude", "c", name="c", state="waiting", detail="Commit?")
+        assert rig.states[-1]["card"]["title"] == "a" and rig.said == [("Claude Code finished a.", False)]
+        await asyncio.sleep(0.07)
+        assert rig.states[-1]["card"]["title"] == "b" and rig.said[-1] == ("Claude Code finished b.", False)
+        await w.update("claude", "b", name="b", state="working")  # b moved on: its card goes, c's comes up
+        assert rig.states[-1]["card"]["title"] == "c" and rig.said[-1] == ("Claude Code needs you on c. Commit?", True)
+        await w.update("claude", "d", name="d", state="finished")
+        await w.update("claude", "d", name="d", state="working")  # d moved on before its turn: never shown
+        await asyncio.sleep(0.07)
+        assert rig.states[-1]["card"] is None and len(rig.said) == 3
+
+    run(scenario)
+
+
+def test_a_timer_and_a_touch_for_the_same_card_move_on_once():
+    async def scenario():
+        rig = Rig(card_seconds=60)
+        w = rig.watcher
+        for sid in "abc":
+            await w.update("claude", sid, name=sid, state="working")
+            await w.update("claude", sid, name=sid, state="finished")
+        first = rig.states[-1]["card"]["id"]
+        w._expire_card(first)  # a's time is up: its advance is on its way, and a touch puts a away too
+        await w.card_away(first)
+        await asyncio.gather(*w._tasks)
+        assert rig.states[-1]["card"]["title"] == "b"
+
+    run(scenario)
+
+
+def test_a_beaver_in_the_middle_of_something_holds_new_cards_and_their_lines_back():
+    async def scenario():
+        rig = Rig(card_seconds=0.05)
+        w = rig.watcher
+        held = [True]
+        w.held = lambda: held[0]
+        await w.update("claude", "a", name="a", state="working")
+        await w.update("claude", "a", name="a", state="finished")
+        assert rig.states[-1]["card"] is None and not rig.said
+        assert rig.states[-1]["sessions"][0]["state"] == "finished"  # the row changes at once
+        await asyncio.sleep(0.07)
+        assert not rig.said  # held: not even its time runs out
+        held[0] = False
+        await w.release_cards()
+        assert rig.states[-1]["card"]["title"] == "a" and rig.said == [("Claude Code finished a.", False)]
+
+    run(scenario)
+
+
+def test_a_line_that_fails_to_play_never_leaves_its_card_up_for_good():
+    async def scenario():
+        said = []
+
+        async def on_say(text, alert):
+            said.append(text)
+            if len(said) == 1:
+                raise OSError("speech failed")
+
+        states = []
+
+        async def on_state(snapshot):
+            states.append(snapshot)
+
+        w = Watcher(on_state, on_say, card_seconds=0.03)
+        for sid in "ab":
+            await w.update("claude", sid, name=sid, state="working")
+        with pytest.raises(OSError):
+            await w.update("claude", "a", name="a", state="finished")
+        await w.update("claude", "b", name="b", state="finished")
+        await asyncio.sleep(0.05)
+        assert states[-1]["card"]["title"] == "b" and said[-1] == "Claude Code finished b."
 
     run(scenario)
 
@@ -661,10 +748,12 @@ def test_device_messages_pass_the_repos_protocol_validator():
         await w.tick()
         assert device_state(ambient(rig.states[-1]))["caption"] == "SSO waiting 2+ min"
         rig.now += 1
+        await w.card_away(rig.states[-1]["card"]["id"])  # sso's card goes, so a's is next
         await w.update("claude", "a", name="Café with Alice", state="finished")
         assert device(rig.states[-1]) == ("idle", "Claude Code finished: Cafe with Alice")
         await w.update("claude", "a", name="app", state="waiting")
         assert device_state(ambient(rig.states[-1]))["caption"] == "2 need you: SSO, APP"
+        await w.card_away(rig.states[-1]["card"]["id"])
         await w.update("claude", "e", name="web", state="error")
         assert device(rig.states[-1]) == ("error", "Claude Code hit an error: web")
         for snapshot in rig.states:
@@ -1707,7 +1796,7 @@ def test_only_a_beaver_that_asks_for_the_board_gets_the_session_rows(tmp_path, m
             assert [lab_fw.receive_json()["type"] for _ in range(2)] == ["state", "agent_card"]  # the screen again after hello
             board = lab_fw.receive_json()
             assert board.pop("idle")["active"] is False  # the lab just started: no idle screens yet (test_idle_views.py)
-            assert board == {"type": "board", "show": True, "focus": False, "muted": False, "orders_test": True, "ptt_targets": True, "beep": 0, "beep2": 0, "remote": "", "sound": "talk", "volume": "high", "chime": 0, "chime2": 0, "cache_warn": 600, "headline": "No sessions", "today": "", "rows": [], "footer": "", "usage": [], "card": None,
+            assert board == {"type": "board", "show": True, "focus": False, "muted": False, "orders_test": True, "ptt_targets": True, "card_queue": True, "beep": 0, "beep2": 0, "remote": "", "sound": "talk", "volume": "high", "chime": 0, "chime2": 0, "cache_warn": 600, "headline": "No sessions", "today": "", "rows": [], "footer": "", "usage": [], "card": None,
                                  "tasks": [],  # voice tasks off: no New task button
                                  "beaver": {"mood": "resting", "chomp": 0, "dam": 0, "line": "All quiet",
                                             "fed": {"lit": 0, "of": 8, "step": "1M"}, "fed_burst": 0}}
@@ -1725,7 +1814,8 @@ def test_only_a_beaver_that_asks_for_the_board_gets_the_session_rows(tmp_path, m
             assert [repo_fw.receive_json()["type"] for _ in range(2)] == ["state", "agent_card"]
             assert [lab_fw.receive_json()["type"] for _ in range(2)] == ["state", "agent_card"]
             board = lab_fw.receive_json()
-            assert board["card"] == {"agent": "Claude Code", "title": "app", "status": "finished", "state": "finished"}
+            assert board["card"] == {"agent": "Claude Code", "title": "app", "status": "finished", "state": "finished",
+                                     "id": board["card"]["id"]}
 
 
 def test_board_footer_is_short():

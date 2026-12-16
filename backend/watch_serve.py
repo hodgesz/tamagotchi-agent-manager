@@ -661,6 +661,7 @@ def create_watch_app(
         muted=lambda: watcher.muted or watcher.focus,
         on_clear_row=lambda key, since: clear_row(key, since),
         on_send_suggestion=lambda key, wait: send_suggestion(key, wait),
+        on_card_hold=lambda on: card_hold(on), on_card_away=watcher.card_away,
         on_later=lambda card_id, back: later(card_id, back), on_utterance=commands.handle, say=watcher.say, transcribe=transcribe,
         devindash_url=devindash_url, route=route, voice=voice, dash_idle_exit=dash_idle_exit,
         held_id=lambda: gate.oldest().id if gate.oldest() else None, on_dash_return=dash_return,
@@ -807,6 +808,7 @@ def create_watch_app(
     app = FastAPI(title="busy-beaver watcher", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(local_only)
     app.state.watcher = watcher
+    watcher.held = device.cards_held  # whether a beaver holds cards back, read at the moment a card would go up
     app.state.commands = commands
     app.state.approvals = gate
     app.state.tasks = task_manager
@@ -1015,7 +1017,9 @@ def create_watch_app(
             log.exception("could not announce a permission request; the Mac answers it")
             gate.discard(pending)
             return Response(status_code=200)
-        if not watcher.chime_only:  # only a request read out may be answered by voice (a chime says nothing)
+        # Only a request read out may be answered by voice (a chime says nothing, and a card that waits behind
+        # another or behind what the beaver is doing has not been said yet: Sol, Dec 16).
+        if not watcher.chime_only and watcher.card_up(f"claude:{sid}"):
             device.mark_heard(pending.id)  # the beavers that just read it out may answer it by voice
         # The same request as a card on the beaver (Dec 3: a permission box on the Mac had nothing on the device).
         card = asyncio.create_task(permission_card(sid, pending))
@@ -1262,6 +1266,7 @@ def create_watch_app(
         text = watcher.take_suggestion(key, wait)
         if not text:
             log.info("send_suggestion ignored for %r wait %s: stale or missing", key, wait)
+            await watcher.say("That chat moved on. Nothing was sent.")  # never a silent no (Sol, Dec 16)
             return
         source, _, sid = key.partition(":")
         await deliver_text(key, text, still=lambda: (watcher.session(source, sid) is not None
@@ -1429,9 +1434,22 @@ def create_watch_app(
 
     def next_card() -> tuple[str, dict] | None:
         """What goes on the screen when a card leaves it: your own card still open, else the oldest question that
-        was not put aside."""
+        was not put aside. While the beaver is in the middle of something, questions wait (Dec 16)."""
         waiting = [c for cid, c in open_cards.items() if cid not in aside]
-        return next((c for c in reversed(waiting) if on_top(c[0])), waiting[0] if waiting else None)
+        own = next((c for c in reversed(waiting) if on_top(c[0])), None)
+        return own if own is not None or watcher.cards_held() else waiting[0] if waiting else None
+
+    async def card_hold(on: bool) -> None:
+        """A beaver in the middle of something holds cards back, the questions here and the Watcher's cards. Let go,
+        the oldest waiting question goes up first, then the next status card (Sol, Dec 16)."""
+        if on or device.cards_held():
+            return
+        if device.current_choice_id() is None:
+            under = next_card()
+            if under is not None:
+                card_sid[0] = under[0]
+                await device.choice(under[1])
+        await watcher.release_cards()
 
     async def later(card_id: str, back: bool) -> None:
         """Later on a card: it leaves the screen and the lab, so the next question shows and what you say on the board
@@ -1486,9 +1504,14 @@ def create_watch_app(
         open_cards[card_id] = (sid, card)
         # A question never covers another question (a touch aimed at one would land on the other, and the older one
         # would run out unseen): it waits its turn. Your own cards (a draft, the control center) go on top.
-        if on_top(sid) or device.current_choice_id() is None:
+        if on_top(sid):
             card_sid[0] = sid
             await device.choice(card)
+        elif device.current_choice_id() is None and not watcher.cards_held():
+            under = next_card()  # the oldest waiting question, which may be an older one than this (Sol, Dec 16)
+            if under is not None:
+                card_sid[0] = under[0]
+                await device.choice(under[1])
         loop = asyncio.get_running_loop()
         deadline = loop.time() + seconds
         try:

@@ -162,8 +162,11 @@ struct Board {
   uint8_t rowCount = 0;
   String footer;
   bool card = false;
+  uint32_t cardId = 0;
   String cardAgent, cardTitle, cardStatus;
   RowState cardState = RowState::Finished;
+  bool cardHeld = false;
+  bool cardVisible() const { return card && !cardHeld; }
   uint32_t receivedAt = 0;
   // DevinDash has the screen (the lab's "food" frames): the working screen's facts. A board with show=true clears them.
   bool food = false;
@@ -324,6 +327,8 @@ inline bool canLater(const Choice& c) {
 Box laterButton();  // its touch area: the right end of the card's top line, where a small "Later" chip sits
 // The reorder cart's items did not all fit on the screen: Order stays off (Codex, Dec 4).
 extern bool cartCut;
+// A new board can arrive between painting a status card and tapping it (Sol, Dec 16).
+extern std::optional<uint32_t> shownCardId;
 // Hit the exact slot that was painted for this wire index.
 Box choiceButton(const Choice& choice, int i);
 // Dec 16: Send is available on every draft page. A decision must be read through before approval.

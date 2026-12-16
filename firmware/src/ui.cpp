@@ -11,6 +11,7 @@
 
 namespace ui {
 bool cartCut = false;
+std::optional<uint32_t> shownCardId;
 }  // namespace ui
 
 #ifdef BEAVER_DEV_CONSOLE
@@ -1426,7 +1427,8 @@ void stateScreen(Mood mood, const String& text, bool liveText, uint32_t frame, c
   canvas.fillSprite(ds::kBg);
   if (mood == Mood::NoBackend) return connectionScreen(frame);
   ambientHeader(board, mood, frame);
-  if (board.card && !liveText && mood != Mood::Listening) {
+  if (board.cardVisible() && !liveText && mood != Mood::Listening) {
+    ui::shownCardId = board.cardId;
     const String agent = ui::taskAgentName(board.cardAgent);
     ds::logo(agentLogo(agent), 12, 56, 22, ds::kBg);
     ds::line(Type::Headline, ds::kLabel2, agent, 42, 67, 266);
@@ -1765,7 +1767,7 @@ bool ui::draw(Mood mood, const String& text, const Cart& cart, bool dryRun,
     else cartScreen(cart, ordersTest || dryRun);
   } else if (mood == Mood::Ordered) {
     placedScreen(cart, ordersTest || dryRun);
-  } else if (board.show && mood != Mood::NoBackend && !liveText && !board.card && mood != Mood::Listening) {
+  } else if (board.show && mood != Mood::NoBackend && !liveText && !board.cardVisible() && mood != Mood::Listening) {
     dotsCount = pageCount;
     dotsCurrent = pageCurrent;
     layout = mainScreen(mood, frame, board);

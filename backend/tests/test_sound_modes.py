@@ -29,6 +29,7 @@ def test_chime_only_turns_announcements_into_chimes_and_keeps_what_you_ask_for_s
         await watcher.set_sound("chime")
         assert (watcher.sound, states[-1]) == ("chime", "chime")
         await watcher.update("claude", "a", name="tests", state="waiting", detail="Commit?")
+        await watcher.card_away(watcher.snapshot()["card"]["id"])  # a touch: the next card and its chime go up
         await watcher.update("codex", "b", name="lint", state="finished", fresh=True)
         assert chimed == ["waiting", "finished"] and len(said) == 1
         await watcher.repeat()

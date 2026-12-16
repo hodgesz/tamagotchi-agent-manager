@@ -147,6 +147,10 @@ def devin_group(view: dict | None) -> list[dict]:
     return [{"logo": "devin", "items": [item], "stale": bool(view.get("stale"))}]
 
 
+# The longest a beaver's card hold lasts, should its "let go" never arrive (a lost frame, a stuck screen).
+HOLD_SECONDS = 60.0
+
+
 def device_board(snapshot: dict) -> dict:
     """The lab firmware's screen: a headline, up to four session rows, the usage line and the finished card.
 
@@ -171,6 +175,9 @@ def device_board(snapshot: dict) -> dict:
         # Holds may name their target (ptt_start origin, card_id). A beaver that never saw this sends plain turns,
         # which an older service and the DevinDash relay behind it accept (Sol, Dec 16).
         "ptt_targets": True,
+        # Cards wait their turn (Dec 16): the beaver says card_hold while you are in the middle of something and
+        # card_away when a touch puts a card away. A beaver that never saw this sends neither.
+        "card_queue": True,
         "beep": int(snapshot.get("beep") or 0),  # goes up when a chat's cache has 10 minutes left: one soft beep
         "beep2": int(snapshot.get("beep2") or 0),  # ... and at 5 minutes left: two beeps (cache_watch.py)
         # Chime only (Dec 15): the beaver plays its done chime when `chime` goes up, its needs-you chime on `chime2`.
@@ -197,7 +204,7 @@ def device_board(snapshot: dict) -> dict:
         "usage": usage,
         "card": {
             "agent": ascii_text(card["agent"]), "title": ascii_text(card["title"])[:90],
-            "status": ascii_text(card["status"]), "state": card["state"],
+            "status": ascii_text(card["status"]), "state": card["state"], "id": int(card["id"]),
         } if card else None,
         "idle": snapshot.get("idle"),  # the idle screens, built by idle_views.idle_board (already ASCII and trimmed)
         # The agents a new task may go to: the main screen's New task button and its agent buttons. Empty: tasks off.
@@ -340,6 +347,8 @@ class DeviceLink:
         on_task_redo: Callable[[str, str], Awaitable[None]] | None = None,
         on_ordered: Callable[[str, bool], Awaitable[None]] | None = None,
         on_bag_off: Callable[[], Awaitable[None]] | None = None,
+        on_card_hold: Callable[[bool], Awaitable[None]] | None = None,
+        on_card_away: Callable[[int], Awaitable[None]] | None = None,
     ):
         """on_card(kind, message, played): a beaver's confirm_hold or cancel for the lab's task card, with played(id)
         saying whether that same beaver played speech id to the end (its speak_done). muted(): DevinDash's voice is
@@ -390,6 +399,9 @@ class DeviceLink:
         self._on_clear_row = on_clear_row
         self._on_send_suggestion = on_send_suggestion
         self._on_later = on_later  # (card id, back): Later put a card aside, or its row brought it back
+        self._on_card_hold, self._on_card_away = on_card_hold, on_card_away
+        # Beavers in the middle of something, each with its own time limit: new cards wait (Dec 16).
+        self._holding: dict[WebSocket, asyncio.TimerHandle] = {}
         self._on_menu = on_menu
         self._on_task_text, self._on_task_redo = on_task_text, on_task_redo
         self._choice: dict | None = None  # the decision card up now, sent again to a beaver that says hello
@@ -438,6 +450,24 @@ class DeviceLink:
         self._boards.discard(ws)
         self._heard_ids.pop(ws, None)
         self._played.pop(ws, None)
+        if ws in self._holding:  # a beaver that left mid-action holds nothing back
+            self._card_hold(ws, False)
+
+    def _card_hold(self, ws: WebSocket, on: bool) -> None:
+        """One beaver's hold: it lasts until that beaver lets go, leaves, or HOLD_SECONDS pass, each on its own."""
+        held = bool(self._holding)
+        lease = self._holding.pop(ws, None)
+        if lease is not None:
+            lease.cancel()
+        if on:
+            self._holding[ws] = asyncio.get_running_loop().call_later(HOLD_SECONDS, self._card_hold, ws, False)
+        if bool(self._holding) != held and self._on_card_hold is not None:
+            # Never wait here on the cards and lines a release lets go: the next hold must be read (Sol, Dec 16).
+            self._spawn(self._on_card_hold(bool(self._holding)))
+
+    def cards_held(self) -> bool:
+        """A beaver is in the middle of something: new cards and questions wait."""
+        return bool(self._holding)
 
     def ordering(self) -> bool:
         """A beaver is ordering food: DevinDash has it, so no task card goes up."""
@@ -941,6 +971,20 @@ class DeviceLink:
                         kind == "task_agent" or (kind in ("confirm_hold", "cancel") and self._task_card is not None)
                         or (kind == "choose" and str(msg.get("id", "")).startswith(TASK_CHOICE))):
                     continue
+                # The card queue's own messages, before DevinDash takes the rest: they never reach it (Dec 16).
+                if kind == "card_hold" and isinstance(msg.get("on"), bool):
+                    self._card_hold(ws, msg["on"])
+                    continue
+                if kind == "card_away" and type(msg.get("id")) is int:
+                    if self._on_card_away is not None:
+                        self._spawn(self._on_card_away(msg["id"]))
+                    continue
+                # A Send counted down on a row's panel can go out after DevinDash took the screen: it is still yours.
+                if kind == "send_suggestion" and isinstance(msg.get("key"), str):
+                    wait = msg.get("wait") if type(msg.get("wait")) is int else None
+                    if self._on_send_suggestion is not None:
+                        self._spawn(self._on_send_suggestion(msg["key"], wait))
+                    continue
                 # A page open can finish between any two frames, even between row_target and ptt_start.
                 if kind == "row_target" and isinstance(msg.get("key"), str):
                     selection = (kind, msg["key"], time.monotonic())
@@ -1032,9 +1076,6 @@ class DeviceLink:
                 elif kind == "clear_row" and self._on_clear_row is not None and isinstance(msg.get("key"), str):
                     wait = msg.get("wait") if type(msg.get("wait")) is int else None
                     self._spawn(self._on_clear_row(msg["key"], wait))  # "Hide" on a row's panel
-                elif kind == "send_suggestion" and self._on_send_suggestion is not None and isinstance(msg.get("key"), str):
-                    wait = msg.get("wait") if type(msg.get("wait")) is int else None
-                    self._spawn(self._on_send_suggestion(msg["key"], wait))
                 elif kind == "open_row" and self._on_open_row is not None and isinstance(msg.get("key"), str):
                     self._spawn(self._on_open_row(msg["key"]))  # "Open on Mac" on a row's panel
                 elif kind == "mute_toggle" and self._on_mute is not None:

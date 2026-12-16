@@ -1209,3 +1209,40 @@ def test_with_real_orders_only_the_beaver_itself_confirms_an_order(monkeypatch, 
     asyncio.run(scenario())
     assert [m["type"] for m in child if m.get("type") == "confirm_hold"] == ([] if real else ["confirm_hold"])
     assert any("only from the beaver" in s for s in said) is real
+
+
+def test_a_beaver_holds_cards_until_it_lets_go_or_leaves_and_card_away_names_its_card():
+    held, away = [], []
+
+    async def on_hold(on):
+        held.append(on)
+
+    async def on_away(card_id):
+        away.append(card_id)
+
+    async def scenario():
+        link = DeviceLink(on_tap=_nothing, on_utterance=_nothing, say=_nothing, on_card_hold=on_hold, on_card_away=on_away)
+        await _serve(link, [{"type": "card_hold", "on": True}, {"type": "card_hold", "on": True},
+                            {"type": "card_away", "id": 7}, {"type": "card_hold", "on": "yes"}])
+        assert held == [True, False] and away == [7]  # the second hold changes nothing, leaving lets go
+        await _serve(link, [{"type": "card_hold", "on": True}, {"type": "card_hold", "on": False}])
+        assert held == [True, False, True, False]
+
+    asyncio.run(scenario())
+
+
+def test_a_hold_past_its_time_limit_lets_go_and_a_fresh_hold_still_counts(monkeypatch):
+    import device_link
+    monkeypatch.setattr(device_link, "HOLD_SECONDS", 0.03)
+    held = []
+
+    async def on_hold(on):
+        held.append(on)
+
+    async def scenario():
+        link = DeviceLink(on_tap=_nothing, on_utterance=_nothing, say=_nothing, on_card_hold=on_hold)
+        idle = [{"type": "noop"}] * 8  # about 80 ms connected: the first hold runs out meanwhile
+        await _serve(link, [{"type": "card_hold", "on": True}, *idle, {"type": "card_hold", "on": True}])
+        assert held == [True, False, True, False]
+
+    asyncio.run(scenario())

@@ -8,16 +8,25 @@ yes/no question with a tap, or hold the screen and speak a reply. A swipe shows 
 and DevinDash can order a past DoorDash meal again.
 
 <p align="center">
-  <img src="docs/images/lock-screen.png" width="300" alt="The beaver chews a log while two agents work">
-  <img src="docs/images/needs-you.png" width="300" alt="The beaver waves when an agent needs you">
+  <img src="docs/images/lock-screen.png" width="260" alt="The beaver chews a log while two agents work">
+  <img src="docs/images/agents.png" width="260" alt="Your agents' chats, each with its project and how long it has run">
+  <img src="docs/images/needs-you.png" width="260" alt="The beaver waves when an agent needs you">
 </p>
 
 ## What you need
 
-- An M5Stack CoreS3 on an M5GO Bottom3 battery base and a USB-C data cable. The firmware targets the CoreS3-SE.
-- A Mac on the same network. The device needs 2.4 GHz Wi-Fi.
-- Python 3.13, Node.js 18 or newer for Claude usage, and [PlatformIO](https://platformio.org) (`pio`).
-- Claude Code, Codex or both. Devin is optional.
+**To buy**
+
+- [M5Stack CoreS3 SE](https://www.amazon.com/dp/B0F19Z9H52), the screen
+- [M5GO Battery Bottom3](https://shop.m5stack.com/products/m5go-battery-bottom3-for-cores3-only), its battery base
+- A [USB-C data cable](https://www.amazon.com/s?k=usb+c+data+cable), not a charge-only one
+
+**To install** on a Mac on the same Wi-Fi as the device (2.4 GHz)
+
+- [Python 3.13](https://www.python.org/downloads/), [Node.js 18 or newer](https://nodejs.org/) and
+  [PlatformIO](https://platformio.org/install/cli)
+- [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/cli) or both.
+  [Devin](https://devin.ai) is optional.
 
 ## 1. Flash the firmware
 
