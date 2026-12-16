@@ -1,0 +1,95 @@
+{
+  "request": "Preview one squash and pinto bean burrito for delivery. Do not order it.",
+  "turns": [
+    [
+      {
+        "after": 0,
+        "replies": [
+          "I'll check the price and show you the cart."
+        ],
+        "summary": {
+          "spoken": "Devin is building your cart.",
+          "kind": "status",
+          "total": null,
+          "total_text": null,
+          "items": [],
+          "eta": null,
+          "store": null
+        }
+      },
+      {
+        "after": 5,
+        "replies": [
+          "Demo Taqueria cart: 1× squash and pinto bean burrito.",
+          "Estimated delivery 30-40 min."
+        ],
+        "summary": {
+          "spoken": "Your burrito cart is ready. Devin is calculating the total.",
+          "kind": "status",
+          "total": null,
+          "total_text": null,
+          "items": [
+            {
+              "name": "squash and pinto bean burrito",
+              "quantity": 1
+            }
+          ],
+          "eta": "30–40 min",
+          "store": "Demo Taqueria"
+        }
+      },
+      {
+        "after": 10,
+        "replies": [
+          "FINAL TOTAL: $21.39"
+        ],
+        "summary": {
+          "spoken": "Your burrito cart comes to $21.39 with tip.",
+          "kind": "cart",
+          "total": "21.39",
+          "total_text": "$21.39",
+          "items": [
+            {
+              "name": "squash and pinto bean burrito",
+              "quantity": 1
+            }
+          ],
+          "eta": "30–40 min",
+          "store": "Demo Taqueria"
+        }
+      }
+    ],
+    [
+      {
+        "after": 0,
+        "replies": [
+          "I'll remove the item and clear the cart."
+        ],
+        "summary": {
+          "spoken": "Devin is discarding the cart.",
+          "kind": "status",
+          "total": null,
+          "total_text": null,
+          "items": [],
+          "eta": null,
+          "store": null
+        }
+      },
+      {
+        "after": 5,
+        "replies": [
+          "Burrito removed and cart discarded. No order was placed."
+        ],
+        "summary": {
+          "spoken": "Devin discarded the cart.",
+          "kind": "discarded",
+          "total": null,
+          "total_text": null,
+          "items": [],
+          "eta": null,
+          "store": null
+        }
+      }
+    ]
+  ]
+}

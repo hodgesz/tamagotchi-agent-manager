@@ -1,0 +1,44 @@
+{
+  "request": "Preview one squash and pinto bean burrito for delivery. Do not order it.",
+  "turns": [
+    [
+      {
+        "after": 0,
+        "replies": [
+          "I'll check the price and show you the cart."
+        ],
+        "summary": {
+          "spoken": "Devin is building your cart.",
+          "kind": "status",
+          "total": null,
+          "total_text": null,
+          "items": [],
+          "eta": null,
+          "store": null
+        }
+      },
+      {
+        "after": 5,
+        "replies": [
+          "Demo Taqueria cart: 1× squash and pinto bean burrito.",
+          "Estimated delivery 30-40 min.",
+          "FINAL TOTAL: $46.10"
+        ],
+        "summary": {
+          "spoken": "Your burrito cart comes to $46.10 with tip.",
+          "kind": "cart",
+          "total": "46.10",
+          "total_text": "$46.10",
+          "items": [
+            {
+              "name": "squash and pinto bean burrito",
+              "quantity": 1
+            }
+          ],
+          "eta": "30–40 min",
+          "store": "Demo Taqueria"
+        }
+      }
+    ]
+  ]
+}

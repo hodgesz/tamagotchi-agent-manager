@@ -1,0 +1,30 @@
+{
+  "_about": "Lab fixture in the repo's replay format (tests/fixture_transport.py): Devin offers three tacos. 'replies' is what the DevinDash Bot would write; 'summary.spoken' is what the repo's summarizer would make of it, which is all the device (and the lab) ever sees. Here the summarizer folds the numbered list into one sentence, as two-sentence summaries do today. Seconds are short for the check.",
+  "request": "I want tacos for lunch",
+  "turns": [
+    [
+      {"after": 0, "replies": ["I'll look for tacos near your saved Home address."],
+       "summary": {"spoken": "Devin is looking for tacos near Home.", "kind": "status", "total": null, "total_text": null, "items": [], "eta": null, "store": null}},
+      {"after": 0.6, "replies": ["Demo Taqueria and Sample Taqueria are open near Home. What kind of tacos are you in the mood for?"],
+       "summary": {"spoken": "Two taquerias are open near Home. What kind of tacos are you in the mood for?", "kind": "question", "total": null, "total_text": null, "items": [], "eta": null, "store": null}}
+    ],
+    [
+      {"after": 0, "replies": ["I'll check Demo Taqueria."],
+       "summary": {"spoken": "Devin is checking Demo Taqueria.", "kind": "status", "total": null, "total_text": null, "items": [], "eta": null, "store": null}},
+      {"after": 0.6, "replies": ["Demo Taqueria has three tacos.", "Which do you want? 1) Al pastor taco $4.50 2) Carnitas taco $4.75 3) Veggie taco $4.25"],
+       "summary": {"spoken": "Which taco do you want: al pastor for $4.50, carnitas for $4.75, or veggie for $4.25?", "kind": "question", "total": null, "total_text": null, "items": [], "eta": null, "store": null}}
+    ],
+    [
+      {"after": 0, "replies": ["Adding the carnitas taco."],
+       "summary": {"spoken": "Devin is adding the carnitas taco.", "kind": "status", "total": null, "total_text": null, "items": [], "eta": null, "store": null}},
+      {"after": 0.6, "replies": ["Demo Taqueria cart: 1x carnitas taco.", "Estimated delivery 25-35 min.", "FINAL TOTAL: $8.86"],
+       "summary": {"spoken": "Your carnitas taco cart comes to $8.86 with tip.", "kind": "cart", "total": "8.86", "total_text": "$8.86", "items": [{"name": "Carnitas taco", "quantity": 1}], "eta": "25-35 min", "store": "Demo Taqueria"}}
+    ],
+    [
+      {"after": 0, "replies": ["I'll discard that cart without placing an order."],
+       "summary": {"spoken": "Devin is discarding the cart.", "kind": "status", "total": null, "total_text": null, "items": [], "eta": null, "store": null}},
+      {"after": 0.6, "replies": ["The cart is discarded. No order was placed."],
+       "summary": {"spoken": "Devin discarded the cart.", "kind": "discarded", "total": null, "total_text": null, "items": [], "eta": null, "store": null}}
+    ]
+  ]
+}

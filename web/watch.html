@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Busy Beaver Watcher</title>
+  <link rel="stylesheet" href="/watch.css">
+  <script src="/watch.js" defer></script>
+  <link rel="stylesheet" href="/idle.css">
+  <script src="/idle.js" defer></script>
+</head>
+<body>
+  <main class="beaver">
+    <header class="heading">
+      <h1>Busy Beaver</h1>
+      <span id="demo" class="badge" hidden>Demo sessions</span>
+      <span id="mood" role="status">No backend</span>
+    </header>
+    <div id="usage" class="usage" hidden>
+      <span class="usage-label">Claude</span>
+      <span class="meter" aria-hidden="true"><span id="usage-fill" class="meter-fill"></span></span>
+      <span id="usage-text" class="usage-text"></span>
+    </div>
+
+    <div id="screen" class="screen" data-mood="no_backend">
+      <div class="top">
+        <canvas id="face" width="64" height="48" aria-hidden="true"></canvas>
+        <span id="focus-badge" class="focus-badge" hidden>FOCUS</span>
+        <p id="caption" class="caption">No backend</p>
+        <ul id="rows-top" class="rows rows-top" role="list" hidden></ul>
+      </div>
+      <ul id="rows" class="rows" role="list"></ul>
+      <div id="card" class="card" role="status" aria-live="polite" hidden>
+        <span class="card-head"><img id="card-logo" class="logo" alt="" hidden><span id="card-agent" class="agent"></span></span>
+        <span id="card-title" class="card-title"></span>
+        <span id="card-status" class="card-status"></span>
+      </div>
+      <p id="lcd-today" class="lcd-today" hidden></p>
+      <div id="lcd-usage" class="lcd-usage" aria-label="Usage" hidden></div>
+    </div>
+
+    <p id="said" class="said" aria-live="polite"></p>
+    <div class="actions">
+      <button id="sound" type="button">Turn sound on</button>
+      <button id="repeat" type="button" disabled>Say it again</button>
+      <button id="brief" type="button">Brief me</button>
+      <button id="focus" type="button" aria-pressed="false">Focus: off</button>
+      <a id="device-link" class="link" href="/device" target="_blank" rel="noopener">Open the device stand-in</a>
+    </div>
+
+    <section id="approval" class="approval" aria-label="Permission request" hidden>
+      <p class="approval-what">Claude Code wants to <b id="approval-what"></b></p>
+      <pre id="approval-full" class="approval-full"></pre>
+      <p id="approval-left" class="hint"></p>
+      <div class="actions">
+        <button id="approve" class="hold" type="button"><span class="fill" aria-hidden="true"></span><span class="label">Hold to approve</span></button>
+        <button id="deny" type="button">Deny</button>
+      </div>
+    </section>
+
+    <section id="task-card" class="approval" aria-label="Task card" hidden>
+      <p class="approval-what"><b id="task-card-title"></b></p>
+      <p id="task-card-detail" class="hint"></p>
+      <pre id="task-card-text" class="approval-full"></pre>
+      <p id="task-card-say" class="hint"></p>
+      <p id="task-card-left" class="hint"></p>
+      <div class="actions">
+        <button id="task-start" class="hold" type="button"><span class="fill" aria-hidden="true"></span><span id="task-start-label" class="label">Hold to start</span></button>
+        <button id="task-cancel" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <form id="tell" class="connect">
+      <label for="words">Tell the beaver (stands in for hold to talk)</label>
+      <div class="token-entry">
+        <input id="words" type="text" autocomplete="off" maxlength="500" placeholder="Answer the waiting session, or: what did I miss">
+        <button type="submit">Send</button>
+      </div>
+    </form>
+    <p id="tally" class="hint" role="status"></p>
+
+    <ul id="detail" class="detail" role="list"></ul>
+    <p id="hint" class="hint" role="status"></p>
+
+    <section id="tasks" class="tasks" aria-label="Tasks" hidden>
+      <h2 class="tasks-head">Tasks</h2>
+      <ul id="task-list" class="detail" role="list"></ul>
+    </section>
+
+    <form id="connect" class="connect" hidden>
+      <label for="token">Backend token</label>
+      <div class="token-entry">
+        <input id="token" type="password" required autocomplete="off" spellcheck="false">
+        <button type="submit">Connect</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

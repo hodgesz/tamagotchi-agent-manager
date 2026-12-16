@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Busy Beaver for Devin: prototype preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Pixelify+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#EDF1E9; --surface:#FAFBF6; --ink:#14302E; --muted:#56706C; --line:#C9D4CB;
+  --shell:#1F6F78; --shell-deep:#17545B; --tooth:#F28C28; --tooth-ink:#3A1E00;
+  --alert:#D8433B; --desk:#B98A58; --desk-edge:#8E6538; --you:#DDE9E2; --ok:#2E8B57;
+  --pixel:"Pixelify Sans","Courier New",monospace;
+  --body:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --code:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --bg:#0E2423; --surface:#143130; --ink:#E4EFE8; --muted:#9DB8B1; --line:#27504C;
+    --shell:#2A8C97; --shell-deep:#1D6A73; --desk:#7A5632; --desk-edge:#553A1F; --you:#1C403D; --ok:#6FD39B;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0E2423; --surface:#143130; --ink:#E4EFE8; --muted:#9DB8B1; --line:#27504C;
+  --shell:#2A8C97; --shell-deep:#1D6A73; --desk:#7A5632; --desk-edge:#553A1F; --you:#1C403D; --ok:#6FD39B;
+}
+*,*::before,*::after{box-sizing:inherit}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);font-size:16px;line-height:1.5}
+button{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--tooth);outline-offset:3px}
+.wrap{max-width:1080px;margin:0 auto;padding:28px 20px 56px}
+
+header h1{font-family:var(--pixel);font-weight:600;font-size:clamp(1.9rem,5vw,3.1rem);line-height:1.05;margin:0 0 12px;max-width:18ch;letter-spacing:-.01em}
+header p{margin:0;max-width:62ch;color:var(--muted)}
+
+.grid{display:grid;gap:28px;margin-top:28px}
+@media (min-width:900px){.grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px;align-items:start}}
+
+.stage{display:flex;flex-direction:column;align-items:center}
+.bubble{position:relative;width:100%;max-width:400px;min-height:6.6em;background:var(--surface);border:2px solid var(--ink);border-radius:18px;padding:12px 16px;font-size:1.05rem;font-weight:500}
+.bubble::after{content:"";position:absolute;left:50%;bottom:-11px;width:18px;height:18px;margin-left:-9px;background:var(--surface);border-right:2px solid var(--ink);border-bottom:2px solid var(--ink);transform:rotate(45deg)}
+.bubble .who{display:block;font-size:.8rem;font-weight:400;color:var(--muted)}
+.bubble.quiet{color:var(--muted);font-weight:400}
+
+.device{position:relative;width:min(300px,76vw);margin-top:26px;padding-top:9%}
+.ear{position:absolute;top:0;width:24%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,var(--shell-deep) 0 38%,var(--shell) 39%)}
+.ear.l{left:7%}.ear.r{right:7%}
+.tail{position:absolute;right:-24%;bottom:9%;width:40%;height:21%;border-radius:38% 62% 62% 38%/50%;transform:rotate(-14deg);
+  background:repeating-linear-gradient(45deg,transparent 0 9px,rgba(0,0,0,.18) 9px 11px),repeating-linear-gradient(-45deg,transparent 0 9px,rgba(0,0,0,.18) 9px 11px),var(--shell-deep)}
+.shell{position:relative;background:var(--shell);border-radius:60px 60px 72px 72px;padding:9% 9% 7%;box-shadow:inset -12px -16px 0 rgba(0,0,0,.14),inset 8px 8px 0 rgba(255,255,255,.13)}
+.screen{position:relative;width:100%;aspect-ratio:4/3;border:7px solid #0B1716;border-radius:14px;overflow:hidden;background:#000}
+.tapzone{position:absolute;inset:0;padding:0;border:0;background:none;cursor:pointer;display:block;width:100%;height:100%}
+.tapzone canvas{display:block;width:100%;height:100%;image-rendering:pixelated}
+.hud{position:absolute;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:flex-start;gap:4px;padding:5px;font-family:var(--pixel);font-size:12px;line-height:1;color:#FFF8EC;pointer-events:none}
+.pips{display:flex;gap:3px;flex-wrap:wrap}
+.pip,.chip{font-family:var(--pixel);font-size:12px;line-height:1;color:#FFF8EC;background:rgba(11,23,22,.74);padding:4px 5px;border-radius:4px;border:2px solid transparent}
+.pip{pointer-events:auto;cursor:pointer}
+.pip.focus{border-color:#FFF8EC}
+.pip.s-waiting{background:var(--alert);animation:blink 1s steps(2,start) infinite}
+.pip.s-finished{background:#2E8B57}
+.pip.s-error{background:#6E6E6E;text-decoration:line-through}
+.chip.need{background:var(--alert);white-space:nowrap}
+@keyframes blink{50%{background:#8E2A25}}
+@media (prefers-reduced-motion: reduce){.pip.s-waiting{animation:none}}
+.cap{position:absolute;left:0;right:0;bottom:0;padding:4px 7px 5px;background:rgba(11,23,22,.78);color:#FFF8EC;font-family:var(--pixel);font-size:13px;line-height:1.15;text-align:center;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chin{display:flex;align-items:center;justify-content:center;gap:18px;margin-top:9%}
+.grille{display:grid;grid-template-columns:repeat(5,5px);gap:5px}
+.grille i{width:5px;height:5px;border-radius:50%;background:rgba(0,0,0,.35)}
+.teeth{display:flex;gap:3px}
+.teeth i{width:17px;height:24px;background:var(--tooth);border-radius:3px 3px 7px 7px;box-shadow:inset -3px -3px 0 rgba(0,0,0,.15)}
+.mic{width:6px;height:6px;border-radius:50%;background:rgba(0,0,0,.45)}
+.feet{display:flex;justify-content:space-between;padding:0 14%;margin-top:-10px}
+.feet i{width:28%;height:20px;border-radius:50% 50% 40% 40%;background:var(--shell-deep)}
+.desk{width:min(440px,100%);height:16px;margin-top:-6px;background:var(--desk);border-bottom:5px solid var(--desk-edge);border-radius:3px}
+.spec{margin:10px 0 0;font-size:.85rem;color:var(--muted);text-align:center;max-width:46ch}
+
+.you{width:100%;max-width:400px;margin-top:16px;background:var(--you);border-radius:16px;padding:12px 14px}
+.you .said{margin:0 0 2px;font-weight:500;min-height:1.5em}
+.you .hint{margin:0;font-size:.85rem;color:var(--muted)}
+.you h3{font-size:.95rem;margin:12px 0 0;font-weight:600}
+.answers{display:grid;gap:8px;margin-top:8px}
+.answers button,.row button{background:var(--surface);border:2px solid var(--ink);border-radius:10px;padding:8px 12px;text-align:left;cursor:pointer}
+.answers button:hover,.row button:hover{background:var(--bg)}
+.answers button.skip{border-style:dashed}
+.say{display:flex;gap:8px;margin-top:8px}
+.say input{flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--surface);border:2px solid var(--line);border-radius:10px;padding:8px 10px}
+.say button{background:var(--ink);color:var(--bg);border:0;border-radius:10px;padding:8px 14px;cursor:pointer}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;justify-content:center}
+.row button.primary{background:var(--tooth);color:var(--tooth-ink);border-color:var(--tooth-ink);font-weight:600}
+.row button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+.row .label{flex-basis:100%;text-align:center;font-size:.85rem;color:var(--muted);margin-top:4px}
+
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px}
+.panel + .panel{margin-top:16px}
+.panel h2{font-family:var(--pixel);font-weight:600;font-size:1.25rem;margin:0 0 12px}
+.panel p{margin:0 0 10px;font-size:.95rem}
+.rules{margin:0;padding-left:1.2em;font-size:.95rem}
+.rules li{padding:3px 0}
+.wire{display:flex;align-items:center;gap:6px;font-size:.9rem}
+.node{flex:1;text-align:center;border:2px solid var(--ink);border-radius:10px;padding:8px 4px;line-height:1.25}
+.node small{display:block;color:var(--muted);font-size:.75rem}
+.link{flex:0 0 34px;height:4px;border-radius:2px;background:var(--line);transition:background .15s}
+.link.on{background:var(--tooth)}
+code{font-family:var(--code);font-size:.88em}
+table{width:100%;border-collapse:collapse;font-size:.92rem}
+th{font-weight:400;color:var(--muted);text-align:left;padding:0 8px 6px 0;font-size:.85rem}
+td{padding:7px 8px 7px 0;border-top:1px solid var(--line);vertical-align:top}
+td small{display:block;color:var(--muted)}
+td.hot{color:var(--alert);font-weight:600}
+tr.focus td:first-child{box-shadow:inset 3px 0 0 var(--tooth);padding-left:9px}
+.total{margin:10px 0 0;font-size:.92rem;color:var(--muted)}
+.total b{font-family:var(--pixel);font-size:1.2rem;color:var(--ink);font-weight:600}
+ol.steps{margin:0;padding-left:1.4em}
+ol.steps li{padding:3px 0;color:var(--muted)}
+ol.steps li.now{color:var(--ink);font-weight:600}
+ol.steps li.done{color:var(--ok)}
+ul.log{list-style:none;margin:0;padding:0;max-height:250px;overflow:auto;font-size:.88rem}
+ul.log li{display:grid;grid-template-columns:3.2em 1fr;gap:8px;padding:6px 0;border-top:1px solid var(--line)}
+ul.log li:first-child{border-top:0}
+ul.log time{font-family:var(--code);color:var(--muted)}
+ul.log b{font-weight:600}
+ul.log .empty{display:block;color:var(--muted);grid-column:1/-1}
+a{color:var(--ink)}
+.build{padding-top:8px}
+.build > h2{font-family:var(--pixel);font-weight:600;font-size:clamp(1.6rem,4vw,2.3rem);line-height:1.1;margin:0 0 8px}
+.build > p{margin:0 0 20px;max-width:62ch;color:var(--muted)}
+.cols{display:grid;gap:16px}
+@media (min-width:900px){.cols{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}}
+.cols .panel + .panel{margin-top:0}
+.build ul,.build ol{margin:0;padding-left:1.3em;font-size:.95rem}
+.build li{padding:4px 0}
+.build li small{display:block;color:var(--muted)}
+.prompthead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.prompthead h2{margin:0}
+.prompthead button{background:var(--tooth);color:var(--tooth-ink);border:2px solid var(--tooth-ink);border-radius:10px;padding:8px 14px;font-weight:600;cursor:pointer}
+pre.prompt{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--code);font-size:.82rem;line-height:1.55;max-height:460px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div style="font-family:var(--pixel);font-size:1.15rem;color:var(--shell);margin-bottom:6px">Busy Beaver</div>
+    <h1>One beaver, every Devin session, one question at a time</h1>
+    <p>A working preview of the V1 prototype with several sessions running at once: an M5Stack CoreS3-SE inside a printed beaver shell, a small backend on your laptop, and simulated Devin sessions. Play the demo, then answer, skip, or come back to each question. Time runs 20× faster here so you can watch what happens when you keep Devin waiting.</p>
+    <p style="margin-top:10px"><a href="#build">Jump to the build guide</a></p>
+  </header>
+
+  <div class="grid">
+    <section class="stage" aria-label="The device">
+      <div class="bubble quiet" id="bubble" aria-live="polite"><span class="who">Beaver’s speaker</span><span id="bubbleText">Asleep. Nothing is running.</span></div>
+
+      <div class="device">
+        <div class="tail"></div>
+        <div class="ear l"></div><div class="ear r"></div>
+        <div class="shell">
+          <div class="screen">
+            <button class="tapzone" id="tapzone" aria-label="Tap the beaver to talk"><canvas id="cv" width="320" height="240"></canvas></button>
+            <div class="hud"><div class="pips" id="pips"></div><span class="chip need" id="need" hidden></span></div>
+            <div class="cap" id="cap">zzz</div>
+          </div>
+          <div class="chin">
+            <div class="grille" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="teeth" aria-hidden="true"><i></i><i></i></div>
+            <div class="mic" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="feet" aria-hidden="true"><i></i><i></i></div>
+      </div>
+      <div class="desk" aria-hidden="true"></div>
+      <p class="spec">About 9 cm tall, with a 2-inch touch screen. Each running session is a small tag along the top of the screen; tap a tag to go to that session.</p>
+
+      <div class="you">
+        <p class="said" id="youSaid">Tap the beaver to talk to it.</p>
+        <p class="hint" id="youHint"></p>
+        <div id="answerBox" hidden>
+          <h3 id="answerTitle"></h3>
+          <div class="answers" id="answers"></div>
+          <div class="say">
+            <input id="free" type="text" placeholder="Or type what you’d say" aria-label="Type what you would say">
+            <button id="sayBtn">Say it</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="row">
+        <button class="primary" id="play">Play the demo</button>
+        <button id="sound" aria-pressed="false">Sound off</button>
+        <span class="label">Or jump straight to a situation</span>
+        <button data-jump="idle">Asleep</button>
+        <button data-jump="one">One needs you</button>
+        <button data-jump="two">Two need you</button>
+        <button data-jump="finished">All finished</button>
+        <button data-jump="error">One stuck</button>
+      </div>
+    </section>
+
+    <section aria-label="Behind the scenes">
+      <div class="panel">
+        <h2>How it handles several sessions</h2>
+        <ul class="rules">
+          <li>The beaver’s mood follows the most urgent session: one that needs you beats one that is working.</li>
+          <li>It asks one question at a time. A second question queues quietly: its tag turns red and the count goes up.</li>
+          <li>Say “skip” to park a question and hear the next. A parked session is still blocked, so its clock keeps running.</li>
+          <li>Say “go back to the SSO one”, or tap its tag, to return to any session.</li>
+          <li>Quick decisions are asked out loud. If a question needs reading, the beaver says “this one needs your eyes” and opens that session on your laptop.</li>
+          <li>When nothing needs you, tap to hear what every session is doing.</li>
+        </ul>
+      </div>
+
+      <div class="panel">
+        <h2>What the backend sees</h2>
+        <table>
+          <thead><tr><th>Session</th><th>Status</th><th>Waiting on you</th></tr></thead>
+          <tbody id="rows"><tr><td colspan="3">No sessions running.</td></tr></tbody>
+        </table>
+        <p class="total">Kept waiting across all sessions: <b id="fTotal">0m 00s</b></p>
+      </div>
+
+      <div class="panel">
+        <h2>How it’s wired</h2>
+        <div class="wire">
+          <div class="node">Beaver<small>screen, mic, speaker</small></div>
+          <div class="link" id="linkA"></div>
+          <div class="node">Laptop backend<small>speech, queue, summaries</small></div>
+          <div class="link" id="linkB"></div>
+          <div class="node">Devin<small>sessions API</small></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>The demo, in order</h2>
+        <ol class="steps" id="steps">
+          <li>You start three sample tasks in Devin</li>
+          <li>The beaver wakes up and shows all three working</li>
+          <li>One session hits a question; the beaver raises its paw</li>
+          <li>A second question queues up quietly behind it</li>
+          <li>You answer, skip, or come back to each one by voice; one needs your eyes first</li>
+          <li>Sessions finish one by one; the beaver celebrates each</li>
+        </ol>
+      </div>
+
+      <div class="panel">
+        <h2>Session log</h2>
+        <ul class="log" id="log"><li><span class="empty">Nothing yet. Play the demo to start three sessions.</span></li></ul>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="wrap build" id="build">
+  <h2>Bring it to life</h2>
+  <p>The software does not depend on the hardware arriving. The backend and a browser version come first, so the only thing on the critical path today is placing the order.</p>
+
+  <div class="cols">
+    <div class="panel">
+      <h2>What to order and set up today</h2>
+      <ul>
+        <li>Two M5Stack CoreS3-SE units<small>About $39 each at list price. The second is a spare for the demo. Buy from a distributor that ships fast to you; M5Stack’s own store ships from China.</small></li>
+        <li>One M5GO Battery Bottom3<small>The battery base M5Stack recommends for the CoreS3 series. It attaches underneath, so the beaver runs with no cable. A small USB power bank does the same job if it is out of stock.</small></li>
+        <li>A USB-C data cable, 2 m, and any USB wall charger<small>It must carry data, not only power, because you flash the firmware over it.</small></li>
+        <li>A Devin API key for a service user that can manage sessions in your organization<small>Confirm today that the API lets you read a session’s latest message. Everything else depends on it.</small></li>
+        <li>Keys for hosted speech-to-text, text-to-speech, and a small fast language model</li>
+        <li>PlatformIO installed in your editor, for flashing the device</li>
+        <li>Not for V1: a body<small>The desk companions already out there run on the stock device with the character on the screen. Do the same first. A printed shell or a Stack-chan body can follow once the demo works.</small></li>
+      </ul>
+    </div>
+
+    <div class="panel">
+      <h2>The plan, day by day</h2>
+      <ol>
+        <li>Today: place the order, create the API keys, start a repo, and hand the prompt below to your coding agent.</li>
+        <li>Day 1: backend with no audio. Run three real Devin sessions and watch it print state changes, nicknames, and condensed questions.</li>
+        <li>Day 2: browser beaver. The full voice loop on your laptop’s mic and speakers. This is already a demo you can show.</li>
+        <li>Day 3, or when the hardware lands: flash the CoreS3-SE. Same backend, same protocol, new client.</li>
+        <li>Day 4: harden it. Reconnects, spoken errors, and a fast-clock flag for filming.</li>
+        <li>Day 5: record the demo with real sessions and write it up.</li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:16px">
+    <h2>Borrowed from projects that already work</h2>
+    <ul>
+      <li>Stock hardware, no enclosure<small>Anthropic’s Claude Desktop Buddy and its ports put the pet on an off-the-shelf M5Stack screen. V1 does the same.</small></li>
+      <li>The device is a microphone, the server does the talking<small>From claude-code-stick: hold to talk, then send the recording to the laptop in one plain HTTP upload. No audio streaming and no silence detection on the device.</small></li>
+      <li>Wi-Fi networks set over the USB serial console and stored on the device<small>Also from claude-code-stick. Nothing secret is compiled into the firmware, and adding your hotspot takes one command.</small></li>
+      <li>A shared secret on every request<small>claude-code-stick warns that its audio endpoint is open to the local network. Ours can message Devin, so it must not be.</small></li>
+      <li>One protocol file, and connection state kept apart from agent state<small>From code-chan, which runs on the same CoreS3 board. The device only shows what it was last told and never guesses from elapsed time.</small></li>
+    </ul>
+  </div>
+
+  <div class="panel" style="margin-top:16px">
+    <div class="prompthead"><h2>Handoff prompt for your coding agent</h2><button id="copyPrompt">Copy prompt</button></div>
+    <pre class="prompt" id="prompt">You are building the software for "Busy Beaver": a small physical desk companion that watches my Devin sessions, tells me when one needs me, and lets me answer by voice. The hardware is an M5Stack CoreS3-SE (ESP32-S3, 320x240 touch screen, dual microphones, speaker, Wi-Fi). All intelligence lives in a backend on my laptop; the device is a thin client. I want a working end-to-end demo with real Devin sessions within a few days, so prefer the simplest thing that works and add no speculative features.
+
+REPO
+Work in a local clone of Busy Beaver. Work on one branch per milestone and open a pull request for each. Add a .gitignore first that covers .env, refs/, and build output, and never commit keys or Wi-Fi details. Create three folders:
+- backend/   Python 3.12, FastAPI, asyncio
+- web/       a browser client, used for development and as a fallback
+- firmware/  PlatformIO, Arduino framework, M5Unified
+If docs/preview.html exists in the repo, it is the behavior and visual spec: an interactive simulation of everything below, including the pixel-art drawing code you will port. Read it first. If it is missing, ask me for it before starting. Ignore the beaver-shaped shell around the screen in the preview; V1 is the bare device.
+
+REFERENCES
+Before the firmware milestone, clone these into refs/ (gitignored) and read them. Borrow patterns, and keep license notices if you copy code.
+- github.com/anthropics/claude-desktop-buddy: Anthropic's reference desk-pet firmware for M5Stack devices.
+- github.com/mantisblades/claude-code-stick: hold-to-talk audio sent over Wi-Fi as one HTTP upload, and Wi-Fi setup over serial.
+- github.com/stelis-dev/code-chan: a coding-agent companion on the CoreS3, with a single protocol file and careful connection handling.
+
+BEFORE WRITING CODE
+1. Read the Devin API docs index at https://docs.devin.ai/llms.txt and confirm the v3 endpoints for: listing sessions, getting one session (status, status_detail, tags, pull_requests, url), reading a session's messages, and sending a message to a session. Auth is a service user bearer token. Do not guess endpoints or fields. If the API cannot return Devin's latest message for a session, stop and tell me, because the product depends on it.
+2. Write a short PLAN.md listing the endpoints you confirmed and anything that differs from this brief.
+
+BACKEND
+- Poll Devin every 3 seconds. Track up to 4 sessions: running sessions that carry the tag "beaver". If none are tagged, fall back to my most recent running sessions. Never track the session that is building this project.
+- Map each session to one of: working, waiting (status_detail waiting_for_user or waiting_for_approval), finished, error (suspended or error; keep the reason).
+- When a session is first seen, use a small fast LLM to give it a spoken nickname of two or three words based on its task ("the SSO one") and a screen tag of at most 5 characters. Keep both stable for the life of the session.
+- When a session becomes waiting, fetch Devin's latest message and have the LLM produce (a) a condensed question of at most two spoken sentences and (b) a mode, "voice" or "eyes". Use "eyes" when answering well requires reading a diff, a file, or more than about 60 words of content.
+- Keep one wait clock per waiting session, in real seconds. Append every completed wait to waits.jsonl (session id, nickname, seconds waited, whether it was parked).
+- Mood, in priority order: waiting, error, working, finished, idle. Waiting has three stages based on the longest current wait: under 2 minutes, 2 to 6 minutes, over 6 minutes. Make the thresholds configurable. Speak one reminder the first time each stage is reached.
+
+INTERACTION RULES
+- One question at a time. The focused session is the one being asked about. If another session starts waiting while one is focused, do not speak. Update state so its tag turns red and the count goes up.
+- After an answer is sent, focus the next waiting session (never-parked first, then longest wait) and ask it: "Got it, I've told Devin. Next, {nickname}: {question}".
+- "Skip" parks the focused session and moves to the next one. A parked session is still blocked, so its wait clock keeps running. If nothing else is waiting, say it is parked and remind me at the next stage.
+- "Go back to {nickname}", or a tap on that session's tag, focuses it: repeat the question if it is waiting, give a one-sentence status if working, announce the pull request if finished, explain the reason if stuck.
+- For mode "eyes": say "{nickname} needs your eyes", give a one-sentence reason, and open the session URL in my default browser on the laptop. My spoken answer is still sent the same way.
+- A tap when nothing is waiting triggers a roll call: one short sentence per session.
+- When a session finishes, say so with its pull request number. When all sessions are finished, say that once.
+- Classify each utterance with the LLM as: answer, skip, go_to (with a session), status, repeat, or unclear. Only "answer" sends a message to Devin, and it sends my words as transcribed, not a rewrite. If the transcript is empty or unclear, ask me to repeat. Never send a guess. Log every message sent.
+
+SPEECH
+- Hold to talk: recording runs while I hold a finger on the beaver and ends when I lift it, capped at 15 seconds. No silence detection. A short touch is a tap.
+- After transcribing, show the transcript in the caption for a few seconds so I can see what was heard.
+- Put speech-to-text, text-to-speech, and the LLM behind small interfaces and read providers and keys from .env. Pick current, low-latency hosted options and tell me which keys you need.
+- Target under 2 seconds from the end of my speech to the start of the reply.
+
+CLIENT PROTOCOL (identical for browser and device: one WebSocket for small JSON messages, plain HTTP for audio)
+- Server to client, JSON: {type:"state", mood, stage, overlay, caption, need_count, sessions:[{id, tag, state, focused}]} on every change. For speech: {type:"speak", text, audio_url}; the client downloads that WAV (16-bit mono 16 kHz) over HTTP, plays it, and replies {type:"speak_done"}.
+- Client to server over the WebSocket: {type:"tap"}, {type:"tag_tap", id}, {type:"speak_done"}. Recorded speech is not streamed: the client records to memory and sends one HTTP POST of raw PCM (16-bit mono 16 kHz) to /audio when I let go.
+- The WebSocket handshake and every HTTP request carry a shared secret from the device config. Reject anything without it, because this service can send messages to Devin.
+- Keep the message list in one file, protocol/device.json, and have both the backend and the firmware check messages against it.
+- The client holds no logic. It draws the mood, shows tags and the caption, plays audio, and streams the microphone.
+
+FIRMWARE (CoreS3-SE)
+- Use M5Unified for the display, touch, microphone, and speaker. Store several Wi-Fi networks (home, office, phone hotspot), the backend address, and the shared secret in flash, set through commands on the USB serial console. Join whichever network is in range. Nothing secret is compiled into the firmware.
+- Draw the beaver procedurally on a 64x48 grid scaled 5x at about 8 frames per second, porting the drawing code from the preview. Poses: asleep, working, waiting (three stages, with one or two exclamation marks depending on how many sessions wait), listening, sending, celebrating, stuck. The mouth moves while audio plays.
+- Draw each frame into an off-screen canvas and push it at once, so the screen does not flicker.
+- Session tags along the top of the screen are touch targets. A short touch anywhere else is a tap; a held touch records.
+- Keep connection state separate from agent state. Never guess a session's state from elapsed time; show only what the backend last sent.
+- It may run on a battery base: dim the screen after 60 seconds with nothing waiting, and wake on touch or on any state change.
+- Reconnect automatically and show a plain "no backend" face while disconnected.
+
+MILESTONES
+Stop after each one, tell me how to run it, and wait for my go-ahead.
+1. Backend with no audio. Run it against real Devin sessions and print every state change, nickname, and condensed question. Include a command line where I can type what I would say.
+2. Browser client. The full voice loop with the laptop microphone and speakers over the same WebSocket protocol.
+3. Firmware. The same loop on the CoreS3-SE.
+4. Hardening for a live demo: reconnects, API errors spoken as "I lost Devin for a moment", a config flag that speeds up the wait stages for filming, and a README with setup steps.
+
+OUT OF SCOPE
+Wake words, battery power, cloud deployment, other coding agents, user accounts, the printed shell.
+
+Ask me before choosing between materially different approaches. Otherwise keep going.</pre>
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+var $=function(id){return document.getElementById(id)};
+var reduce=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+var cv=$("cv"),ctx=cv.getContext("2d"),U=5;
+var P={fur:"#8A5A35",furD:"#5B3A22",belly:"#DDB98E",tooth:"#F6A23A",toothD:"#E48A22",nose:"#2A1A12",white:"#FFF8EC",water:"#4FB6CC",log:"#A9743F",logD:"#74491F",logL:"#C08A52",red:"#D8433B"};
+var WORD={1:"One",2:"Two",3:"Three",4:"Four"};
+
+var S={sessions:[],focus:null,overlay:null,speaking:false,t:0,elapsed:0,totalWait:0,warned:0,rot:0,cheerUntil:0,
+       qCount:0,acted:0,timers:[],typeTimer:null,queue:[],sound:false,scenario:"idle",sig:"",asig:""};
+
+function base(){
+  return [
+   {id:"a",tag:"SSO",nick:"the SSO one",task:"Add SSO login to the billing dashboard",devin:"devin-demo-sso",pr:482,
+    steps:{1:["Reading the auth module","Editing api/session.ts","Wiring the login route","Writing login tests"],2:["Extending the auth provider","Updating the tests","Running the test suite","Opening the pull request"]},
+    q:{full:"I found two ways to handle SSO. (A) Extend the existing AuthProvider in lib/auth. (B) Add the next-sso library, which has SAML built in but brings a new dependency and a second session store. Which do you prefer?",
+       short:"Extend the auth provider you already have, or add a new SSO library? The library means a new dependency.",
+       answers:["Use the existing provider. Don’t add another dependency.","Go with the new SSO library."]}},
+   {id:"b",tag:"test",nick:"the flaky test one",task:"Fix the flaky checkout test",devin:"devin-demo-test",pr:483,
+    steps:{1:["Reproducing the failure","Reading checkout.spec.ts","Tracing the race condition"],2:["Applying the fix","Rerunning the suite 20 times","Opening the pull request"]},
+    q:{full:"The test fails because it depends on a real 2 second payment timeout. I can (A) mock the payment client in this test, or (B) keep the real client and raise the timeout to 10 seconds. Which do you want?",
+       short:"Mock the payment client in the test, or keep the real one and raise the timeout?",
+       answers:["Mock the payment client.","Keep the real client and raise the timeout."]}},
+   {id:"c",tag:"docs",nick:"the docs one",task:"Update the API docs for the new webhooks",devin:"devin-demo-docs",pr:484,
+    steps:{1:["Reading the webhook handlers","Rewriting the reference page","Adding request examples","Drafting the breaking-change notice"],2:["Opening the pull request"]},
+    q:{eyes:true,full:"I rewrote the webhook reference (6 files changed). I added a breaking-change notice at the top of the page because the signature header was renamed. Please review the wording of the notice before I open the pull request.",
+       short:"Devin wants you to read the breaking-change notice it wrote before it opens the pull request. I’ve opened it on your laptop.",
+       answers:["Looks good. Open the pull request.","Soften the notice. It isn’t a breaking change for most users."]}}
+  ].map(function(s){s.state="working";s.phase=1;s.ticks=0;s.stepIdx=0;s.wait=0;s.skipped=false;s.qAt=null;s.finAt=null;return s});
+}
+
+/* ---------- pixel drawing ---------- */
+function r(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x*U,y*U,w*U,h*U)}
+function rr(x,y,w,h,c){r(x+2,y,w-4,h,c);r(x+1,y+1,w-2,h-2,c);r(x,y+2,w,h-4,c)}
+function eye(kind,ex,ey,left,t){
+  if(kind==="closed"){r(ex-1,ey+1,4,1,P.nose);return}
+  if(kind==="happy"){r(ex-1,ey+1,1,1,P.nose);r(ex,ey,2,1,P.nose);r(ex+2,ey+1,1,1,P.nose);return}
+  if(kind==="x"){r(ex-1,ey,1,1,P.nose);r(ex+2,ey,1,1,P.nose);r(ex,ey+1,2,1,P.nose);r(ex-1,ey+2,1,1,P.nose);r(ex+2,ey+2,1,1,P.nose);return}
+  if(kind==="focused"){r(ex,ey+1,2,2,P.nose);r(ex-1,ey-1,4,1,P.furD);return}
+  r(ex,ey,2,3,P.nose);r(ex,ey,1,1,P.white);
+  if(kind==="worried"||kind==="sad"){
+    if(left){r(ex-2,ey-2,2,1,P.furD);r(ex,ey-3,2,1,P.furD)}else{r(ex+2,ey-2,2,1,P.furD);r(ex,ey-3,2,1,P.furD)}
+  }
+  if(kind==="sad"){r(ex+(left?0:1),ey+3+(t%3),1,2,P.water)}
+}
+function beaver(o,t){
+  ctx.save();ctx.translate(0,(o.oy||0)*U);
+  var b=o.bob||0,hy=9+b,ty=33+b+(o.tail||0),i;
+  rr(40,ty,11,7,P.furD);
+  for(i=0;i<3;i++){r(43+i*3,ty+2,1,1,P.fur);r(42+i*3,ty+4,1,1,P.fur)}
+  r(25,40,4,1,P.furD);r(35,40,4,1,P.furD);
+  rr(23,26+b,18,14-b,P.fur);rr(27,29+b,10,10-b,P.belly);
+  rr(20,hy-2,6,6,P.furD);rr(38,hy-2,6,6,P.furD);
+  r(22,hy-1,2,2,"#C99072");r(40,hy-1,2,2,"#C99072");
+  rr(21,hy,22,17,P.fur);
+  rr(26,hy+9,12,8,P.belly);
+  r(30,hy+9,4,2,P.nose);
+  if(o.mouth==="open"){r(29,hy+12,6,4,P.nose);r(30,hy+12,2,2,P.tooth);r(32,hy+12,2,2,P.toothD)}
+  else{r(29,hy+11,6,1,P.furD);r(30,hy+12,2,3,P.tooth);r(32,hy+12,2,3,P.toothD)}
+  eye(o.eyes||"open",26,hy+5,true,t);eye(o.eyes||"open",36,hy+5,false,t);
+  if(o.prop==="laptop"||o.prop==="laptopErr"){
+    rr(24,32,16,8,o.prop==="laptop"?"#D5DEE0":"#B9BFC1");
+    r(31,35,2,2,o.prop==="laptop"?P.tooth:P.red);
+  }
+  var aL=o.armL||"down",aR=o.armR||"down",w=(t%4<2)?0:1;
+  if(aL==="down")r(21,29+b,3,5,P.furD);
+  else if(aL==="type")r(21,32+(t%2),4,3,P.furD);
+  else if(aL==="up"){r(18,14,3,14,P.furD);rr(16-w,9,5,5,P.furD)}
+  else if(aL==="scratch"){r(18,12,3,16,P.furD);rr(19+w,6,5,5,P.furD)}
+  if(aR==="down")r(40,29+b,3,5,P.furD);
+  else if(aR==="type")r(39,32+((t+1)%2),4,3,P.furD);
+  else if(aR==="up"){r(43,14,3,14,P.furD);rr(43+w,9,5,5,P.furD)}
+  ctx.restore();
+}
+function zed(x,y){r(x,y,3,1,P.white);r(x+1,y+1,1,1,P.white);r(x,y+2,3,1,P.white)}
+
+/* ---------- derived state ---------- */
+function by(state){return S.sessions.filter(function(s){return s.state===state})}
+function get(id){for(var i=0;i<S.sessions.length;i++)if(S.sessions[i].id===id)return S.sessions[i];return null}
+function agg(){
+  if(!S.sessions.length)return "idle";
+  if(by("waiting").length)return "waiting";
+  if(by("error").length)return "error";
+  if(by("working").length)return "working";
+  return "finished";
+}
+function maxWait(){var m=0;by("waiting").forEach(function(s){if(s.wait>m)m=s.wait});return m}
+function stageOf(){var m=maxWait();return m>=360?2:m>=120?1:0}
+function focused(){return S.focus?get(S.focus):null}
+function nextWaiting(except){
+  var w=by("waiting").filter(function(s){return s!==except});
+  w.sort(function(a,b){return (a.skipped-b.skipped)||(b.wait-a.wait)});
+  return w[0]||null;
+}
+function cap1(n){return n.charAt(0).toUpperCase()+n.slice(1)}
+function doing(s){var st=s.steps[s.phase][s.stepIdx];return "is "+st.charAt(0).toLowerCase()+st.slice(1)}
+
+function draw(){
+  var t=S.t,st=agg(),stage=stageOf(),i,cheer=t<S.cheerUntil&&st!=="waiting";
+  var sky={idle:"#1C2A4A",working:"#BFE3DC",waiting:["#FFD98A","#E6C592","#9FB4C4"][stage],finished:"#FFE680",error:"#E3B1A6"}[st];
+  r(0,0,64,48,sky);
+  if(st==="idle"){
+    var stars=[[6,5],[15,12],[38,4],[58,17],[10,24],[30,9]];
+    for(i=0;i<stars.length;i++)if((t+i*2)%7)r(stars[i][0],stars[i][1],1,1,P.white);
+    rr(50,4,8,8,"#F4EBC8");
+  }
+  if(st==="working")rr(6,14,8,8,"#FFD45E");
+  r(0,41,64,7,P.log);r(0,41,64,1,P.logL);r(0,43,64,1,P.logD);r(0,46,64,1,P.logD);
+  for(i=0;i<6;i++){r(4+i*11,41,1,2,P.logD);r(9+i*11,44,1,2,P.logD)}
+
+  var o={};
+  if(st==="idle"){o.eyes="closed";o.bob=reduce?0:(t>>3)%2}
+  if(st==="working"){o.eyes="focused";o.prop="laptop";o.armL="type";o.armR="type";o.tail=(t>>2)%2}
+  if(st==="waiting"){o.armR="up";o.eyes=["open","worried","sad"][stage]}
+  if(st==="error"){o.eyes="x";o.prop="laptopErr"}
+  if(st==="finished"||cheer){o={eyes:"happy",mouth:"open",armL:"up",armR:"up",oy:reduce?0:[0,-2,-4,-2][t%4]}}
+  if(S.overlay==="sending"){o={armL:"scratch",eyes:"open"}}
+  if(S.overlay==="listening"){o={eyes:"open"}}
+  if(S.speaking&&t%2)o.mouth="open";
+  beaver(o,t);
+
+  if(st==="idle"&&!S.speaking){for(i=0;i<2;i++){var ph=((t>>1)+i*4)%8;zed(45+ph,13-ph)}}
+  if(st==="working"&&!S.overlay&&!cheer){
+    for(i=0;i<3;i++){r(19-((t*2+i*5)%10),35-((t+i*2)%5),1,1,P.logD);r(44+((t*2+i*4)%10),34-((t+i*3)%5),1,1,P.logD)}
+  }
+  if(st==="waiting"&&!S.overlay){
+    var n=by("waiting").length;
+    rr(50,9,11,12,P.white);
+    if(n===1){r(55,11,1,6,P.red);r(55,18,1,1,P.red)}
+    else{r(53,11,1,6,P.red);r(53,18,1,1,P.red);r(57,11,1,6,P.red);r(57,18,1,1,P.red)}
+    if(stage===1){r(13,41,2,7,P.water);r(47,42,2,6,P.water);r(13,41+(t%7),2,1,P.white);r(47,42+((t+3)%6),2,1,P.white)}
+    if(stage===2){
+      ctx.fillStyle="rgba(79,182,204,.86)";ctx.fillRect(0,35*U,64*U,13*U);
+      for(i=0;i<16;i++)r(i*4+(t%4),34,2,1,P.water);
+    }
+  }
+  if(st==="finished"||cheer){
+    var cols=[P.tooth,"#1F6F78",P.red,P.white];
+    for(i=0;i<18;i++)r((i*37+5)%64,(i*13+t*2)%44,1,2,cols[i%4]);
+  }
+  if(st==="error"&&!cheer){for(i=0;i<3;i++)r(30+((t+i)%3),29-((t+i*2)%6),2,2,"#6E6E6E")}
+  if(S.overlay==="listening"){
+    for(i=0;i<3;i++){var h=2+((t+i*2)%4)*2;r(5+i*3,24-h/2,2,h,P.nose);r(53+i*3,24-h/2,2,h,P.nose)}
+  }
+  if(S.overlay==="sending"){for(i=0;i<((t>>1)%4);i++)r(27+i*4,3,2,2,P.nose)}
+}
+
+/* ---------- helpers ---------- */
+function fmt(s){s=Math.floor(s);var m=Math.floor(s/60),x=s%60;return m+"m "+(x<10?"0":"")+x+"s"}
+function clock(){var s=Math.floor(S.elapsed),m=Math.floor(s/60),x=s%60;return (m<10?"0":"")+m+":"+(x<10?"0":"")+x}
+function later(ms,fn){var id=setTimeout(fn,ms);S.timers.push(id)}
+function stopTalking(){if(S.typeTimer){clearInterval(S.typeTimer);S.typeTimer=null}S.queue=[];S.speaking=false}
+function clearAll(){S.timers.forEach(clearTimeout);S.timers=[];stopTalking();S.overlay=null}
+function pulse(id,ms){var el=$(id);el.classList.add("on");setTimeout(function(){el.classList.remove("on")},ms||450)}
+function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}
+function log(who,text){
+  var ul=$("log");if(ul.querySelector(".empty"))ul.innerHTML="";
+  var li=document.createElement("li"),tm=document.createElement("time"),sp=document.createElement("span"),b=document.createElement("b");
+  tm.textContent=clock();b.textContent=who+" ";sp.appendChild(b);sp.appendChild(document.createTextNode(text));
+  li.appendChild(tm);li.appendChild(sp);ul.insertBefore(li,ul.firstChild);
+  while(ul.children.length>50)ul.removeChild(ul.lastChild);
+}
+var actx=null;
+function tone(freqs,dur){
+  if(!S.sound)return;
+  try{
+    actx=actx||new (window.AudioContext||window.webkitAudioContext)();
+    freqs.forEach(function(f,i){
+      var o=actx.createOscillator(),g=actx.createGain(),t0=actx.currentTime+i*dur;
+      o.type="square";o.frequency.value=f;g.gain.setValueAtTime(.05,t0);g.gain.exponentialRampToValueAtTime(.001,t0+dur);
+      o.connect(g);g.connect(actx.destination);o.start(t0);o.stop(t0+dur);
+    });
+  }catch(e){}
+}
+function speakNext(){
+  if(S.speaking||!S.queue.length)return;
+  var text=S.queue.shift(),el=$("bubbleText");
+  $("bubble").classList.remove("quiet");pulse("linkA",600);log("Beaver said:",text);
+  if(reduce){el.textContent=text;setTimeout(speakNext,1800);return}
+  S.speaking=true;var i=0;el.textContent="";
+  S.typeTimer=setInterval(function(){
+    i+=2;el.textContent=text.slice(0,i);
+    if(i>=text.length){clearInterval(S.typeTimer);S.typeTimer=null;setTimeout(function(){if(!S.typeTimer){S.speaking=false;speakNext()}},900)}
+  },32);
+}
+function say(text){if(S.queue.length<3)S.queue.push(text);speakNext()}      /* waits its turn */
+function sayNow(text){stopTalking();S.queue=[text];speakNext()}              /* answers you right away */
+function youSay(text){$("youSaid").textContent="You: “"+text+"”";log("You said:",text);pulse("linkA",600)}
+
+/* ---------- UI sync ---------- */
+function sync(){
+  var st=agg(),f=focused(),w=by("waiting"),i;
+  var psig=S.sessions.map(function(s){return s.id+s.state+(S.focus===s.id?"*":"")}).join("|");
+  if(psig!==S.sig){
+    S.sig=psig;
+    $("pips").innerHTML=S.sessions.length?S.sessions.map(function(s){
+      return '<button class="pip s-'+s.state+(S.focus===s.id?" focus":"")+'" data-pip="'+s.id+'" aria-label="Go to '+esc(s.nick)+'">'+esc(s.tag)+"</button>";
+    }).join(""):'<span class="chip">asleep</span>';
+  }
+  var need=$("need");need.hidden=!w.length;need.textContent=w.length+(w.length===1?" needs you":" need you");
+
+  var cap="zzz";
+  if(S.overlay==="sending")cap="Telling Devin…";
+  else if(S.overlay==="listening")cap="Listening…";
+  else if(st==="waiting")cap=f&&f.state==="waiting"?f.tag+(f.q.eyes?": needs eyes ":": waiting ")+fmt(f.wait):w.length+" waiting. Tap to hear";
+  else if(st==="error"){var e=by("error")[0];cap=e.tag+": out of quota"}
+  else if(st==="working"){var wk=by("working"),s=wk[S.rot%wk.length];cap=s.tag+": "+s.steps[s.phase][s.stepIdx]+"…"}
+  else if(st==="finished")cap="All done: "+S.sessions.length+" PRs ready";
+  $("cap").textContent=cap;
+
+  var codes={working:"running / working",waiting:"running / waiting_for_user",finished:"running / finished",error:"suspended / out_of_quota"};
+  $("rows").innerHTML=S.sessions.length?S.sessions.map(function(s){
+    return '<tr class="'+(S.focus===s.id?"focus":"")+'"><td>'+esc(cap1(s.nick))+"<small>"+esc(s.task)+"</small></td><td><code>"+codes[s.state]+"</code></td><td"+(s.state==="waiting"?' class="hot"':"")+">"+(s.state==="waiting"?fmt(s.wait)+(s.skipped?"<small>parked by you</small>":"")+(s.q&&s.q.eyes?"<small>opened on your laptop</small>":""):"none")+"</td></tr>";
+  }).join(""):'<tr><td colspan="3">No sessions running.</td></tr>';
+  var tot=S.totalWait;w.forEach(function(s){tot+=s.wait});$("fTotal").textContent=fmt(tot);
+
+  var show=!!(f&&f.state==="waiting");
+  if(show&&f.q.eyes&&S.eyesOpened!==f.id){S.eyesOpened=f.id;pulse("linkA",700);log("Backend:","Too long to ask out loud. Opened "+f.nick+" on your laptop at the changed file.")}
+  $("answerBox").hidden=!show;
+  var asig=show?f.id:"";
+  if(asig!==S.asig){
+    S.asig=asig;
+    if(show){
+      $("answerTitle").textContent=f.q.eyes?"Look at your laptop, then answer "+f.nick:"Answering "+f.nick;
+      $("answers").innerHTML=f.q.answers.map(function(a){return '<button data-answer="'+esc(a)+'">“'+esc(a)+'”</button>'}).join("")+'<button class="skip" data-skip="1">“Skip this one for now.”</button>';
+    }
+  }
+  var hint={idle:"On the real device you tap its head and speak. Here, a tap asks the question that fits the moment.",
+    working:"Tap the beaver to hear what every session is doing, or tap a tag to ask about one.",
+    waiting:show?"Pick or type what you’d say out loud. The longer a session waits, the worse the dam gets.":"Something is waiting on you. Tap the beaver, or a red tag, to hear the question.",
+    finished:"Tap the beaver to send it back to sleep.",
+    error:"Tap the stuck session’s tag to hear what went wrong."}[st];
+  $("youHint").textContent=hint;
+
+  var cur=-1,fin=by("finished").length;
+  if(S.sessions.length){
+    cur=1;
+    if(S.qCount>=1)cur=2;
+    if(S.qCount>=2)cur=3;
+    if(S.acted>0||(S.qCount>=2&&f&&f.state==="waiting"&&S.speaking===false&&S.acted>0))cur=4;
+    if(S.acted>0&&fin>0)cur=5;
+    if(st==="finished")cur=6;
+  }
+  var lis=$("steps").children;
+  for(i=0;i<lis.length;i++){lis[i].className=cur===6||i<cur?"done":i===cur?"now":""}
+  var jb=document.querySelectorAll("[data-jump]");
+  for(i=0;i<jb.length;i++)jb[i].setAttribute("aria-pressed",jb[i].getAttribute("data-jump")===S.scenario?"true":"false");
+}
+
+/* ---------- flow ---------- */
+function reset(){
+  clearAll();S.sessions=[];S.focus=null;S.elapsed=0;S.totalWait=0;S.warned=0;S.qCount=0;S.acted=0;S.cheerUntil=0;S.sig="";S.asig="";S.eyesOpened=null;
+}
+function sleep(){
+  reset();S.scenario="idle";$("bubble").classList.add("quiet");$("bubbleText").textContent="Asleep. Nothing is running.";
+  $("youSaid").textContent="Tap the beaver to talk to it.";sync();
+}
+function start(name){
+  reset();S.scenario=name;S.sessions=base();
+  var a=get("a"),b=get("b"),c=get("c");
+  S.sessions.forEach(function(s){log("Devin:","Session "+s.devin+" started. Task: "+s.task+".")});
+  pulse("linkB",700);
+  if(name==="demo"){
+    a.qAt=36;b.qAt=58;c.qAt=96;tone([523,659],.09);
+    sayNow("Three Devin sessions are running. I’ll tell you when one of them needs you.");
+  }else if(name==="one"){
+    S.elapsed=260;c.finAt=140;raise(a);
+  }else if(name==="two"){
+    S.elapsed=420;c.finAt=140;raise(a);raise(b);
+  }else if(name==="finished"){
+    S.elapsed=1500;S.sessions.forEach(function(s){s.state="finished"});tone([523,659,784,1047],.11);
+    sayNow("That’s everything. All three pull requests are ready for review.");
+  }else if(name==="error"){
+    S.elapsed=300;c.state="error";S.focus="c";tone([330,247],.18);
+    log("Devin:","Session "+c.devin+" suspended: out_of_quota.");
+    sayNow("The docs one stopped: its session ran out of quota. The other two are still working.");
+  }
+  sync();
+}
+function raise(s){
+  s.state="waiting";s.wait=0;s.skipped=false;S.qCount++;pulse("linkB",700);
+  log("Devin:",cap1(s.nick)+" changed to waiting_for_user. “"+s.q.full+"”");
+  var f=focused();
+  if(f&&f!==s&&f.state==="waiting"){
+    tone([660],.08);
+    log("Backend:","Queued "+s.nick+" behind "+f.nick+". No interruption.");
+  }else{
+    S.focus=s.id;tone([880,660,880],.1);
+    sayNow(cap1(s.nick)+(s.q.eyes?" needs your eyes. ":" needs you. ")+s.q.short);
+  }
+}
+function answer(text){
+  var s=focused();
+  if(!s||s.state!=="waiting"||S.overlay||!text)return;
+  youSay(text);S.overlay="listening";sync();
+  later(1000,function(){
+    S.overlay="sending";later(1400,function(){S.overlay=null;sync()});
+    pulse("linkB",900);
+    log("Backend:","Sent your answer to "+s.nick+": “"+text+"”");
+    log("Backend:","Devin waited "+fmt(s.wait)+" on you for "+s.nick+".");
+    S.totalWait+=s.wait;s.wait=0;s.state="working";s.phase=2;s.ticks=0;s.stepIdx=0;s.finAt=36;S.acted++;
+    var nx=nextWaiting(null);
+    if(nx){S.focus=nx.id;nx.skipped=false;sayNow("Got it, I’ve told Devin. Next, "+nx.nick+": "+nx.q.short)}
+    else{S.focus=null;sayNow("Got it, I’ve told Devin. Nothing else needs you.")}
+    sync();
+  });
+}
+function skip(){
+  var s=focused();
+  if(!s||s.state!=="waiting"||S.overlay)return;
+  youSay("Skip this one for now.");S.overlay="listening";sync();
+  later(800,function(){
+    S.overlay=null;s.skipped=true;S.acted++;
+    log("Backend:","Parked "+s.nick+". It is still blocked, so its clock keeps running.");
+    var nx=nextWaiting(s);
+    if(nx){S.focus=nx.id;sayNow("OK, I’ll come back to "+s.nick+". "+cap1(nx.nick)+": "+nx.q.short)}
+    else{S.focus=null;sayNow("OK, parked. "+cap1(s.nick)+" is still blocked, so I’ll remind you soon.")}
+    sync();
+  });
+}
+function goTo(id){
+  var s=get(id);if(!s||S.overlay)return;
+  youSay("Go to "+s.nick+".");S.focus=id;
+  if(s.state==="waiting"){s.skipped=false;S.acted++;sayNow(cap1(s.nick)+": "+s.q.short)}
+  else if(s.state==="working")sayNow(cap1(s.nick)+" "+doing(s)+". It doesn’t need you.");
+  else if(s.state==="finished")sayNow(cap1(s.nick)+" is done. Pull request "+s.pr+" is ready for review.");
+  else sayNow(cap1(s.nick)+" is paused because its session ran out of quota. Nothing is lost.");
+  sync();
+}
+function finishS(s){
+  s.state="finished";pulse("linkB",700);tone([523,659,784,1047],.11);S.cheerUntil=S.t+26;
+  log("Devin:",cap1(s.nick)+" changed to finished. Pull request #"+s.pr+" opened.");
+  if(agg()==="finished")say("That’s everything. All "+WORD[S.sessions.length].toLowerCase()+" pull requests are ready for review.");
+  else say(cap1(s.nick)+" is done. Pull request "+s.pr+" is ready.");
+}
+function rollCall(){
+  youSay("What’s everyone working on?");S.overlay="listening";sync();
+  later(1100,function(){
+    S.overlay=null;pulse("linkB",500);
+    var parts=S.sessions.map(function(s){
+      return cap1(s.nick)+" "+(s.state==="working"?doing(s):s.state==="finished"?"is done":s.state==="waiting"?"needs you":"is stuck")+".";
+    });
+    sayNow(WORD[S.sessions.length]+" sessions. "+parts.join(" ")+(by("waiting").length?"":" Nobody needs you."));sync();
+  });
+}
+function tap(){
+  if(S.overlay)return;
+  var st=agg(),f=focused();
+  if(st==="idle"){sayNow("Nothing’s running. Start a Devin session and I’ll keep watch.")}
+  else if(st==="waiting"){
+    if(!f||f.state!=="waiting"){f=nextWaiting(null);S.focus=f.id}
+    sayNow(cap1(f.nick)+" is asking: "+f.q.short);
+  }
+  else if(st==="finished"){sayNow("All "+WORD[S.sessions.length].toLowerCase()+" pull requests are open. I’m going back to sleep.");later(4200,sleep)}
+  else rollCall();
+  sync();
+}
+
+/* ---------- clocks ---------- */
+setInterval(function(){S.t++;draw()},reduce?500:125);
+setInterval(function(){
+  if(S.sessions.length&&agg()!=="finished")S.elapsed+=5;
+  S.sessions.slice().forEach(function(s){
+    if(s.state==="working"){
+      s.ticks++;
+      if(s.phase===1&&s.qAt&&s.ticks>=s.qAt)raise(s);
+      else if(s.finAt&&s.ticks>=s.finAt)finishS(s);
+    }else if(s.state==="waiting"){s.wait+=5}
+  });
+  var w=by("waiting");
+  if(!w.length)S.warned=0;
+  else{
+    var ns=stageOf();
+    if(ns>S.warned){
+      S.warned=ns;tone([880,660],.1);
+      var worst=w.slice().sort(function(a,b){return b.wait-a.wait})[0];
+      say(ns===1?cap1(worst.nick)+" has been blocked for two minutes. The dam is leaking.":cap1(worst.nick)+" has been stuck for six minutes. The dam is flooding. Please answer.");
+    }
+  }
+  sync();
+},250);
+setInterval(function(){
+  if(by("working").length||by("waiting").length)pulse("linkB",300);
+  S.rot++;
+  by("working").forEach(function(s){if(s.stepIdx<s.steps[s.phase].length-1)s.stepIdx++});
+},2400);
+
+/* ---------- events ---------- */
+$("tapzone").addEventListener("click",tap);
+$("pips").addEventListener("click",function(e){var b=e.target.closest("[data-pip]");if(b)goTo(b.getAttribute("data-pip"))});
+$("answers").addEventListener("click",function(e){
+  var b=e.target.closest("button");if(!b)return;
+  if(b.hasAttribute("data-skip"))skip();else answer(b.getAttribute("data-answer"));
+});
+$("play").addEventListener("click",function(){start("demo")});
+$("sound").addEventListener("click",function(){S.sound=!S.sound;this.setAttribute("aria-pressed",S.sound?"true":"false");this.textContent=S.sound?"Sound on":"Sound off";if(S.sound)tone([660,880],.08)});
+document.querySelectorAll("[data-jump]").forEach(function(b){b.addEventListener("click",function(){
+  var j=b.getAttribute("data-jump");if(j==="idle")sleep();else start(j);
+})});
+function sayFree(){var v=$("free").value.trim();if(v){$("free").value="";answer(v)}}
+$("sayBtn").addEventListener("click",sayFree);
+$("free").addEventListener("keydown",function(e){if(e.key==="Enter")sayFree()});
+
+$("copyPrompt").addEventListener("click",function(){
+  var b=this,t=$("prompt").textContent;
+  function ok(){b.textContent="Copied";setTimeout(function(){b.textContent="Copy prompt"},1600)}
+  function fb(){
+    var rg=document.createRange();rg.selectNodeContents($("prompt"));var sel=window.getSelection();sel.removeAllRanges();sel.addRange(rg);
+    try{if(document.execCommand("copy"))ok();else b.textContent="Selected. Copy it now"}catch(e){b.textContent="Selected. Copy it now"}
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(ok,fb)}else fb();
+});
+
+draw();sync();
+})();
+</script>
+</body>
+</html>

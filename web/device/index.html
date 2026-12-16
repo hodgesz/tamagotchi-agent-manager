@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Busy Beaver</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="beaver">
+    <header class="heading">
+      <h1>Busy Beaver</h1>
+      <span id="mood" role="status">No backend</span>
+    </header>
+
+    <div id="screen" class="screen" data-mood="no_backend">
+      <div class="voice">
+        <img id="agent-logo" class="agent-logo" alt="" hidden>
+        <canvas id="face" width="64" height="48" aria-hidden="true"></canvas>
+        <button id="talk" class="talk" type="button" aria-label="Hold to talk, tap to repeat" disabled></button>
+      </div>
+
+      <section id="cart" class="cart" aria-label="Order confirmation" hidden>
+        <div id="result" class="result" hidden>
+          <span id="result-badge" class="result-badge" aria-hidden="true"></span>
+          <h2 id="result-title" class="result-title"></h2>
+        </div>
+        <p id="store" class="cart-store" hidden></p>
+        <p id="method" class="cart-method" hidden></p>
+        <ul id="items" class="cart-items" role="list" hidden></ul>
+        <p id="item-count" class="cart-count" hidden></p>
+        <div class="cart-summary">
+          <strong id="total" class="cart-total"></strong>
+          <span id="eta" class="cart-eta" hidden></span>
+        </div>
+        <div id="cart-actions" class="cart-actions">
+          <button id="order" type="button" aria-disabled="true">Hold to order</button>
+          <button id="cancel" type="button">Cancel</button>
+        </div>
+      </section>
+
+      <section id="lab-card" class="lab-card" aria-label="Task card" hidden>
+        <p id="lab-card-title" class="lab-card-title"></p>
+        <p id="lab-card-detail" class="lab-card-detail"></p>
+        <p id="lab-card-text" class="lab-card-text"></p>
+        <div class="cart-actions">
+          <button id="lab-hold" type="button" aria-disabled="true">Hold to start</button>
+          <button id="lab-cancel" type="button">Cancel</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="details">
+      <p id="caption" class="caption" aria-live="polite" hidden></p>
+      <p id="hint" class="hint" role="status"></p>
+      <button id="enable-audio" class="text-button" type="button" hidden>Enable audio</button>
+      <button id="change-token" class="text-button" type="button" hidden>Change token</button>
+      <form id="connect" class="connect" hidden>
+        <label for="token">Backend token</label>
+        <div class="token-entry">
+          <input id="token" type="password" required autocomplete="off" spellcheck="false">
+          <button type="submit">Connect</button>
+        </div>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

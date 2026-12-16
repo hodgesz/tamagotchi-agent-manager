@@ -1,0 +1,321 @@
+{
+ "_about": "Pickup or delivery for the lab launcher (backend/devindash_lab.py) and the DevinDash page that loads past orders on its own (e2e/food_options_check.py part D). The list names each past order's method; the cart follows your words: option 1 for pickup or for delivery is a checked cart, option 2 for delivery says PICKUP FROM (the wrong method), option 2 for pickup has both lines, anything else has no method line. Invented restaurants, items, places and prices. Run: DEVINDASH=replay DEVINDASH_FIXTURE=e2e/data/devindash_replay_pickup.json ./run.sh",
+ "request": "Show my recent orders so I can order one again.",
+ "turns": [
+  {
+   "by_words": [
+    {
+     "when": "\\b(again|recent|reorder|usual)\\b",
+     "turn": [
+      {
+       "after": 0,
+       "replies": [
+        "I'll look through your past DoorDash orders."
+       ],
+       "summary": {
+        "spoken": "Devin is looking through your past orders.",
+        "kind": "status",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      },
+      {
+       "after": 9.0,
+       "replies": [
+        "Here are your last two orders. Which one should I order again?\nOPTIONS: 1) Brass Spit Rotisserie (12 Elm St); Half chicken, garlic sauce; $18.00; Nov 21; DELIVERY | 2) Leaf & Grain; Grain bowl, add avocado; $13.90; Nov 7; PICKUP"
+       ],
+       "summary": {
+        "spoken": "Here are your last two orders. Which one should I order again?",
+        "kind": "question",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      }
+     ]
+    }
+   ],
+   "otherwise": {
+    "restart": true,
+    "turn": [
+     {
+      "after": 0,
+      "replies": [
+       "I'll check your past DoorDash orders."
+      ],
+      "summary": {
+       "spoken": "Devin is checking your past orders.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 5,
+      "replies": [
+       "I can only reorder your past orders, and none of them match that.\nNO MATCH"
+      ],
+      "summary": {
+       "spoken": "I can only reorder your past orders, and none of them match that.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "by_words": [
+    {
+     "when": "\\boption 1\\b.*\\bpick ?up\\b",
+     "turn": [
+      {
+       "after": 0,
+       "replies": [
+        "Reordering your half chicken from Brass Spit Rotisserie (12 Elm St), for pickup."
+       ],
+       "summary": {
+        "spoken": "Devin is reordering your half chicken.",
+        "kind": "status",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      },
+      {
+       "after": 9,
+       "replies": [
+        "Brass Spit Rotisserie cart: 1x half chicken (garlic sauce), for pickup.\nReady in 15 min.\nITEMS: 1x Half chicken (garlic sauce)\nREORDER OF: Brass Spit Rotisserie (12 Elm St) · Nov 21\nPICKUP FROM: Brass Spit Rotisserie (12 Elm St) · 12 Elm St, Example City\nFINAL TOTAL: $18.40"
+       ],
+       "summary": {
+        "spoken": "Your half chicken reorder comes to $18.40.",
+        "kind": "cart",
+        "total": "18.40",
+        "total_text": "$18.40",
+        "items": [
+         {
+          "name": "Half chicken",
+          "quantity": 1
+         }
+        ],
+        "eta": "15 min",
+        "store": "Brass Spit Rotisserie"
+       }
+      }
+     ]
+    },
+    {
+     "when": "\\boption 1\\b.*\\bdeliver",
+     "turn": [
+      {
+       "after": 0,
+       "replies": [
+        "Reordering your half chicken from Brass Spit Rotisserie (12 Elm St), for delivery."
+       ],
+       "summary": {
+        "spoken": "Devin is reordering your half chicken.",
+        "kind": "status",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      },
+      {
+       "after": 9,
+       "replies": [
+        "Brass Spit Rotisserie cart: 1x half chicken (garlic sauce), for delivery.\nEstimated delivery 30-40 min.\nITEMS: 1x Half chicken (garlic sauce)\nREORDER OF: Brass Spit Rotisserie (12 Elm St) · Nov 21\nDELIVER TO: Home\nFINAL TOTAL: $24.10"
+       ],
+       "summary": {
+        "spoken": "Your half chicken reorder comes to $24.10.",
+        "kind": "cart",
+        "total": "24.10",
+        "total_text": "$24.10",
+        "items": [
+         {
+          "name": "Half chicken",
+          "quantity": 1
+         }
+        ],
+        "eta": "30-40 min",
+        "store": "Brass Spit Rotisserie"
+       }
+      }
+     ]
+    },
+    {
+     "when": "\\boption 2\\b.*\\bdeliver",
+     "turn": [
+      {
+       "after": 0,
+       "replies": [
+        "Reordering your grain bowl from Leaf & Grain."
+       ],
+       "summary": {
+        "spoken": "Devin is reordering your grain bowl.",
+        "kind": "status",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      },
+      {
+       "after": 9,
+       "replies": [
+        "Leaf & Grain cart: 1x grain bowl (add avocado).\nReady in 10 min.\nITEMS: 1x Grain bowl (add avocado)\nREORDER OF: Leaf & Grain · Nov 7\nPICKUP FROM: Leaf & Grain · 300 Sample St, Example City\nFINAL TOTAL: $14.60"
+       ],
+       "summary": {
+        "spoken": "Your grain bowl reorder comes to $14.60.",
+        "kind": "cart",
+        "total": "14.60",
+        "total_text": "$14.60",
+        "items": [
+         {
+          "name": "Grain bowl",
+          "quantity": 1
+         }
+        ],
+        "eta": "10 min",
+        "store": "Leaf & Grain"
+       }
+      }
+     ]
+    },
+    {
+     "when": "\\boption 2\\b.*\\bpick ?up",
+     "turn": [
+      {
+       "after": 0,
+       "replies": [
+        "Reordering your grain bowl from Leaf & Grain."
+       ],
+       "summary": {
+        "spoken": "Devin is reordering your grain bowl.",
+        "kind": "status",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      },
+      {
+       "after": 9,
+       "replies": [
+        "Leaf & Grain cart: 1x grain bowl (add avocado).\nReady in 10 min.\nITEMS: 1x Grain bowl (add avocado)\nREORDER OF: Leaf & Grain · Nov 7\nPICKUP FROM: Leaf & Grain · 300 Sample St, Example City\nDELIVER TO: Home\nFINAL TOTAL: $14.60"
+       ],
+       "summary": {
+        "spoken": "Your grain bowl reorder comes to $14.60.",
+        "kind": "cart",
+        "total": "14.60",
+        "total_text": "$14.60",
+        "items": [
+         {
+          "name": "Grain bowl",
+          "quantity": 1
+         }
+        ],
+        "eta": "10 min",
+        "store": "Leaf & Grain"
+       }
+      }
+     ]
+    }
+   ],
+   "otherwise": {
+    "turn": [
+     {
+      "after": 0,
+      "replies": [
+       "Reordering your grain bowl from Leaf & Grain."
+      ],
+      "summary": {
+       "spoken": "Devin is reordering your grain bowl.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 9,
+      "replies": [
+       "Leaf & Grain cart: 1x grain bowl (add avocado).\nReady in 10 min.\nITEMS: 1x Grain bowl (add avocado)\nREORDER OF: Leaf & Grain · Nov 7\nFINAL TOTAL: $14.60"
+      ],
+      "summary": {
+       "spoken": "Your grain bowl reorder comes to $14.60.",
+       "kind": "cart",
+       "total": "14.60",
+       "total_text": "$14.60",
+       "items": [
+        {
+         "name": "Grain bowl",
+         "quantity": 1
+        }
+       ],
+       "eta": "10 min",
+       "store": "Leaf & Grain"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "by_words": [],
+   "otherwise": {
+    "restart": true,
+    "turn": [
+     {
+      "after": 0,
+      "replies": [
+       "I'll discard that cart without placing an order."
+      ],
+      "summary": {
+       "spoken": "Devin is discarding the cart.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 3,
+      "replies": [
+       "The cart is discarded. No order was placed."
+      ],
+      "summary": {
+       "spoken": "Devin discarded the cart.",
+       "kind": "discarded",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+  "_comment": "Example only. Copy to targets.json and list your own repos: voice tasks (BEAVER_TASKS=true) may target only these. fix_allowed=false means investigate/report only (read-only). subdir is where the agent starts inside the repo. An entry whose folder is missing on this Mac is skipped.",
+  "default": "webapp",
+  "targets": [
+    {"alias": "webapp", "path": "~/code/webapp", "subdir": "", "spoken": ["webapp", "web app", "webb app", "acme app", "wet app", "acme", "main repo"],
+     "fix_allowed": true, "github": "acme/webapp", "deploys_on_merge": true},
+    {"alias": "backend", "path": "~/code/webapp", "subdir": "server", "spoken": ["backend", "api server", "the backend"],
+     "fix_allowed": true, "github": "acme/webapp", "deploys_on_merge": true},
+    {"alias": "crawler", "path": "~/code/crawler", "subdir": "", "spoken": ["crawler", "the crawler", "crawler api"],
+     "fix_allowed": true, "github": "acme/crawler-api", "deploys_on_merge": true},
+    {"alias": "mail service", "path": "~/code/mail-service", "subdir": "", "spoken": ["mail service", "mails service", "mail"],
+     "fix_allowed": true, "github": "acme/mail-service", "deploys_on_merge": true},
+    {"alias": "search api", "path": "~/code/search-api", "subdir": "", "spoken": ["search api", "search", "smart search"],
+     "fix_allowed": true, "github": "acme/search-api", "deploys_on_merge": true},
+    {"alias": "busy beaver", "path": "~/code/busy-beaver", "subdir": "", "spoken": ["busy beaver", "beaver repo"],
+     "fix_allowed": false, "github": "acme/busy-beaver", "deploys_on_merge": false},
+    {"alias": "usage monitor", "path": "~/code/coding-agents-monitor", "subdir": "", "spoken": ["usage monitor", "coding agents monitor", "monitor"],
+     "fix_allowed": false, "github": "acme/coding-agents-monitor", "deploys_on_merge": false},
+    {"alias": "sandbox", "path": "~/code/sandbox", "subdir": "", "spoken": ["sandbox", "the sandbox"],
+     "fix_allowed": false, "github": null, "deploys_on_merge": false}
+  ]
+}

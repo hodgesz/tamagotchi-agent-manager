@@ -1,0 +1,14 @@
+anyio==4.16.0
+fastapi==0.162.4
+httpx==0.28.1
+openai==3.49.0
+pydantic==2.14.3
+pytest==8.4.2
+python-dotenv==1.2.4
+starlette==1.10.0
+uvicorn==0.54.0
+websockets==17.4
+
+# end-to-end checks (./run.sh e2e-*) and the firmware asset scripts
+playwright==1.58.0
+pillow==13.0.0

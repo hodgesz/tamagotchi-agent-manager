@@ -1,0 +1,94 @@
+/* Busy Beaver Watcher: the idle carousel (idle.js) over the device screen. One device pixel is var(--p), so the
+   320 by 240 layout matches the lab firmware. Colors are the device's own, the same in light and dark page themes. */
+.idle { position: absolute; inset: 0; z-index: 2; container-type: inline-size; touch-action: pan-y;
+  user-select: none; -webkit-user-select: none; }
+.idle[hidden], .idle-nav[hidden] { display: none; }
+.idle-lcd {
+  --p: calc(100cqw / 320);
+  --i-ink: #f1e6cc; --i-dim: #86a59e; --i-good: #66e68c; --i-warn: #ffba52; --i-over: #ff7d7d; --i-work: #6cbad3;
+  --i-track: #24363a; --i-accent: #f08a4b; --i-water: #1f5868; --i-water-hi: #3f8aa0;
+  position: relative; width: 100%; height: 100%; overflow: hidden; background: #0e1a1d; color: var(--i-ink);
+  font-family: "Inter", "Helvetica Neue", Arial, sans-serif; text-transform: none; letter-spacing: 0;
+}
+.idle-lcd.night { background: #061013; }
+.idle-el { position: absolute; left: calc(var(--x, 0) * var(--p)); top: calc(var(--y, 0) * var(--p));
+  width: calc(var(--w) * var(--p)); height: calc(var(--h) * var(--p)); font-size: calc(var(--fs, 12) * var(--p));
+  line-height: 1.18; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
+.idle-b { font-weight: 700; }
+.idle-dim { color: var(--i-dim); }
+.idle-center { text-align: center; }
+.idle-right { text-align: right; }
+.idle-px { image-rendering: pixelated; overflow: visible; }
+.idle-logo { border-radius: calc(4 * var(--p)); object-fit: contain; }
+
+/* Tones, as the usage monitor colors them. */
+.idle-t-normal { color: var(--i-ink); } .idle-t-good { color: var(--i-good); } .idle-t-warn { color: var(--i-warn); }
+.idle-t-over { color: var(--i-over); } .idle-t-dim { color: var(--i-dim); }
+.idle-bg-normal { background: var(--i-ink); } .idle-bg-good { background: var(--i-good); } .idle-bg-warn { background: var(--i-warn); }
+.idle-bg-over { background: var(--i-over); } .idle-bg-dim { background: var(--i-dim); }
+
+/* Page dots, top right: one per view, the current one filled. */
+.idle-dots { display: flex; gap: calc(5 * var(--p)); overflow: visible; }
+.idle-dots i { width: calc(5 * var(--p)); height: calc(5 * var(--p)); border-radius: 50%; box-sizing: border-box;
+  border: calc(1 * var(--p)) solid var(--i-dim); }
+.idle-dots i.on { background: var(--i-ink); border-color: var(--i-ink); }
+
+/* Usage bar: logo, then "label pct%" with a thin meter under it, per limit. */
+.idle-rule { background: #24383c; }
+.idle-usage { display: flex; align-items: flex-start; gap: calc(8 * var(--p)); font-size: calc(12 * var(--p)); font-weight: 600; text-overflow: clip; }
+.idle-usage-group { display: inline-flex; align-items: flex-start; gap: calc(8 * var(--p)); flex: none; }
+.idle-usage-logo { width: calc(22 * var(--p)); height: calc(22 * var(--p)); border-radius: calc(5 * var(--p)); margin-right: calc(-4 * var(--p)); flex: none; }
+.idle-usage-item { display: inline-flex; flex-direction: column; flex: none; height: calc(22 * var(--p)); }
+.idle-usage-text { display: block; padding-top: calc(2 * var(--p)); line-height: calc(16 * var(--p)); }
+.idle-usage-meter { display: block; margin-top: auto; height: calc(2 * var(--p)); background: #24383c; }
+.idle-usage-meter > span { display: block; height: 100%; }
+
+/* Today: minutes of agent work per hour. */
+.idle-axis { background: #2c3b3e; }
+.idle-bar { background: var(--i-work); border-radius: calc(2 * var(--p)) calc(2 * var(--p)) 0 0; }
+.idle-bar.now { background: none; box-sizing: border-box; border: calc(1.5 * var(--p)) solid var(--i-work); border-bottom: 0; }
+.idle-bar.later { background: var(--i-track); border-radius: 0; }
+
+/* Limits: meters colored by tone. */
+.idle-meter { background: var(--i-track); border-radius: calc(4 * var(--p)); }
+.idle-meter b { display: block; height: 100%; border-radius: inherit; }
+
+/* Queue: one icon per pull request state. */
+.idle-qi { border-radius: 50%; display: grid; place-items: center; font-size: calc(10 * var(--p)); font-weight: 800;
+  line-height: 1; color: #0e1a1d; box-sizing: border-box; overflow: visible; }
+.idle-qi-fail { background: var(--i-over); } .idle-qi-fail::before { content: "\00d7"; font-size: calc(12 * var(--p)); }
+.idle-qi-you { background: var(--i-warn); } .idle-qi-you::before { content: "!"; }
+.idle-qi-ready { background: var(--i-good); } .idle-qi-ready::before { content: "\2713"; }
+.idle-qi-wait { border: calc(1.5 * var(--p)) solid var(--i-dim); }
+.idle-qi-run { display: flex; justify-content: center; align-items: center; gap: calc(2 * var(--p)); border-radius: 0; }
+.idle-qi-run i { width: calc(3 * var(--p)); height: calc(3 * var(--p)); border-radius: 50%; background: var(--i-work);
+  animation: idle-dot 1.2s ease-in-out infinite; }
+.idle-qi-run i:nth-child(2) { animation-delay: .2s; } .idle-qi-run i:nth-child(3) { animation-delay: .4s; }
+@keyframes idle-dot { 0%, 100% { opacity: .25; } 40% { opacity: 1; } }
+
+/* The dam: water, logs, and where the next log goes. */
+.idle-water { background: linear-gradient(var(--i-water-hi), var(--i-water) 35%); }
+.idle-ripple { height: calc(2 * var(--p)); background: var(--i-water-hi); border-radius: 2px; opacity: .8; }
+.idle-log { border-radius: calc(4 * var(--p)); background: #a9743f; overflow: visible;
+  box-shadow: inset 0 calc(2 * var(--p)) 0 #c08a52, inset 0 calc(-2 * var(--p)) 0 #74491f; }
+.idle-log::after { content: ""; position: absolute; right: calc(3 * var(--p)); top: 25%; width: calc(6 * var(--p)); height: 50%;
+  border-radius: 50%; background: #c08a52; box-shadow: inset 0 0 0 calc(1 * var(--p)) #74491f; }
+.idle-next { box-sizing: border-box; border: calc(1.5 * var(--p)) dashed #4a5d60; border-radius: calc(4 * var(--p)); }
+
+/* Hungry: the hint in a box outlined in the accent color, with a small mic. */
+.idle-hint { box-sizing: border-box; border: calc(1.5 * var(--p)) solid var(--i-accent); border-radius: calc(8 * var(--p)); }
+.idle-mic-head { background: var(--i-accent); border-radius: calc(3 * var(--p)); }
+.idle-mic-arc { box-sizing: border-box; border: calc(1.5 * var(--p)) solid var(--i-accent); border-top: 0;
+  border-radius: 0 0 calc(6 * var(--p)) calc(6 * var(--p)); }
+.idle-mic-stem { background: var(--i-accent); }
+
+/* Night: a dim clock and a sleeping beaver. */
+.idle-clock { color: #c9bfa6; line-height: 1.1; }
+.idle-ampm { font-size: .32em; font-weight: 600; margin-left: .3em; }
+.idle-asleep { opacity: .75; }
+.idle-zz { color: var(--i-dim); font-weight: 800; overflow: visible; }
+
+/* Arrows under the screen, for a mouse. */
+.idle-nav { display: flex; justify-content: center; gap: 8px; margin-top: -6px; }
+.idle-arrow { min-width: 56px; font-size: 22px; line-height: 1; padding: 0 12px; }
+@media (prefers-reduced-motion: reduce) { .idle-qi-run i { animation: none; opacity: .8; } }

@@ -1,0 +1,42 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# reference clones
+refs/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# runtime data
+waits.jsonl
+orders.jsonl
+
+# firmware build output
+firmware/.pio/
+firmware/.vscode/
+
+# web build output
+web/node_modules/
+web/dist/
+
+# os
+.DS_Store
+
+# local agent config
+.devin/config.local.json
+
+# Busy Beaver service: runtime data, your own targets and local builds
+run/
+e2e/run/
+e2e/shots/
+/targets.json
+scripts/ax_send
+.pytest_cache/
+
+# backups the hook installers leave next to a settings file
+*.bak-beaver

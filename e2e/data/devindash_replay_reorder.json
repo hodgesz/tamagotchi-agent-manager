@@ -1,0 +1,296 @@
+{
+ "_about": "Reorder demo for the lab launcher (backend/devindash_lab.py), in the repo's replay format plus the lab's branches: 'reorder my usual lunch' offers three past orders (OPTIONS), your touch picks the cart (by_option), and anything else is refused (NO MATCH). Invented restaurants, items and prices. Run: DEVINDASH=replay DEVINDASH_FIXTURE=e2e/data/devindash_replay_reorder.json ./run.sh",
+ "request": "Reorder my usual lunch",
+ "turns": [
+  {
+   "by_words": [
+    {
+     "when": "\\b(reorder|re-order|usual|again|same|last time|my lunch)\\b",
+     "turn": [
+      {
+       "after": 0,
+       "replies": [
+        "I'll look through your past DoorDash orders."
+       ],
+       "summary": {
+        "spoken": "Devin is looking through your past orders.",
+        "kind": "status",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      },
+      {
+       "after": 6.0,
+       "replies": [
+        "Found your recent lunch orders."
+       ],
+       "summary": {
+        "spoken": "Devin found your recent lunch orders.",
+        "kind": "status",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      },
+      {
+       "after": 10.0,
+       "replies": [
+        "Here are your last three lunch orders. Which one should I reorder?\nOPTIONS: 1) Copper Spit Rotisserie; Chicken salad, no cheese, extra onions; $16.40; Nov 21 | 2) Pho Lantern; Chicken pho, no cilantro, extra lime; $15.75; Nov 14 | 3) Leaf & Grain; Grain bowl, add avocado, dressing on the side; $13.90; Nov 7"
+       ],
+       "summary": {
+        "spoken": "Here are your last three lunch orders. Which one should I reorder?",
+        "kind": "question",
+        "total": null,
+        "total_text": null,
+        "items": [],
+        "eta": null,
+        "store": null
+       }
+      }
+     ]
+    }
+   ],
+   "otherwise": {
+    "restart": true,
+    "turn": [
+     {
+      "after": 0,
+      "replies": [
+       "I'll check your past DoorDash orders."
+      ],
+      "summary": {
+       "spoken": "Devin is checking your past orders.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 5,
+      "replies": [
+       "I can only reorder your past orders, and none of them match that.\nNO MATCH"
+      ],
+      "summary": {
+       "spoken": "I can only reorder your past orders, and none of them match that.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "by_option": {
+    "1": [
+     {
+      "after": 0,
+      "replies": [
+       "Reordering your chicken salad from Copper Spit Rotisserie."
+      ],
+      "summary": {
+       "spoken": "Devin is reordering your chicken salad.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 5,
+      "replies": [
+       "Adding the same items with the same customizations."
+      ],
+      "summary": {
+       "spoken": "Devin is adding the same items.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 10,
+      "replies": [
+       "Copper Spit Rotisserie cart: 1x chicken salad (no cheese, extra onions).\nEstimated delivery 30-40 min.\nITEMS: 1x Chicken salad (no cheese, extra onions)\nREORDER OF: Copper Spit Rotisserie · Nov 21\nDELIVER TO: Home\nFINAL TOTAL: $19.85"
+      ],
+      "summary": {
+       "spoken": "Your chicken salad reorder comes to $19.85 with tip.",
+       "kind": "cart",
+       "total": "19.85",
+       "total_text": "$19.85",
+       "items": [
+        {
+         "name": "Chicken salad",
+         "quantity": 1
+        }
+       ],
+       "eta": "30-40 min",
+       "store": "Copper Spit Rotisserie"
+      }
+     }
+    ],
+    "2": [
+     {
+      "after": 0,
+      "replies": [
+       "Reordering your chicken pho from Pho Lantern."
+      ],
+      "summary": {
+       "spoken": "Devin is reordering your chicken pho.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 5,
+      "replies": [
+       "Adding the same items with the same customizations."
+      ],
+      "summary": {
+       "spoken": "Devin is adding the same items.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 10,
+      "replies": [
+       "Pho Lantern cart: 1x chicken pho (no cilantro, extra lime).\nEstimated delivery 30-40 min.\nITEMS: 1x Chicken pho (no cilantro, extra lime)\nREORDER OF: Pho Lantern · Nov 14\nDELIVER TO: Home\nFINAL TOTAL: $18.95"
+      ],
+      "summary": {
+       "spoken": "Your chicken pho reorder comes to $18.95 with tip.",
+       "kind": "cart",
+       "total": "18.95",
+       "total_text": "$18.95",
+       "items": [
+        {
+         "name": "Chicken pho",
+         "quantity": 1
+        }
+       ],
+       "eta": "30-40 min",
+       "store": "Pho Lantern"
+      }
+     }
+    ],
+    "3": [
+     {
+      "after": 0,
+      "replies": [
+       "Reordering your grain bowl from Leaf & Grain."
+      ],
+      "summary": {
+       "spoken": "Devin is reordering your grain bowl.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 5,
+      "replies": [
+       "Adding the same items with the same customizations."
+      ],
+      "summary": {
+       "spoken": "Devin is adding the same items.",
+       "kind": "status",
+       "total": null,
+       "total_text": null,
+       "items": [],
+       "eta": null,
+       "store": null
+      }
+     },
+     {
+      "after": 10,
+      "replies": [
+       "Leaf & Grain cart: 1x grain bowl (add avocado, dressing on the side).\nEstimated delivery 30-40 min.\nITEMS: 1x Grain bowl (add avocado, dressing on the side)\nREORDER OF: Leaf & Grain · Nov 7\nDELIVER TO: Home\nFINAL TOTAL: $16.70"
+      ],
+      "summary": {
+       "spoken": "Your grain bowl reorder comes to $16.70 with tip.",
+       "kind": "cart",
+       "total": "16.70",
+       "total_text": "$16.70",
+       "items": [
+        {
+         "name": "Grain bowl",
+         "quantity": 1
+        }
+       ],
+       "eta": "30-40 min",
+       "store": "Leaf & Grain"
+      }
+     }
+    ]
+   },
+   "names": {
+    "copper": "1",
+    "rotisserie": "1",
+    "pho": "2",
+    "lantern": "2",
+    "leaf": "3",
+    "grain": "3"
+   },
+   "default": "1"
+  },
+  [
+   {
+    "after": 0,
+    "replies": [
+     "I'll discard that cart without placing an order."
+    ],
+    "summary": {
+     "spoken": "Devin is discarding the cart.",
+     "kind": "status",
+     "total": null,
+     "total_text": null,
+     "items": [],
+     "eta": null,
+     "store": null
+    }
+   },
+   {
+    "after": 3,
+    "replies": [
+     "The cart is discarded. No order was placed."
+    ],
+    "summary": {
+     "spoken": "Devin discarded the cart.",
+     "kind": "discarded",
+     "total": null,
+     "total_text": null,
+     "items": [],
+     "eta": null,
+     "store": null
+    }
+   }
+  ]
+ ]
+}
