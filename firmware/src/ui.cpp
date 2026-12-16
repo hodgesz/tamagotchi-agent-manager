@@ -45,8 +45,11 @@ constexpr uint32_t kFedFlashMs = 250;
 constexpr int kPatPeak = 7;
 // The belly pat and its confetti play at half speed, twice as long, 6 s in all: at full speed it was over before you
 // noticed it (Sahar, Dec 16). Its pose, confetti and "+1" run on the pat's own clock, still drawn every 125 ms.
-constexpr uint32_t kPatSlow = 2;
-constexpr uint32_t kPatMs = (24 + 1) * kFrameMs * kPatSlow;  // keep frame 24 on screen for one pose (Dec 15)
+// Sahar, Dec 16 again: 10 s, so 3.2 times slower than the art's own clock (written as tenths).
+constexpr uint32_t kPatSlowX10 = 32;
+constexpr uint32_t kPatMs = (24 + 1) * kFrameMs * kPatSlowX10 / 10;  // keep frame 24 on screen for one pose (Dec 15)
+// A celebration waits for the beaver's own screen, as a card waits its turn, and is dropped only if it never comes.
+constexpr uint32_t kPatWaitMs = 5 * 60 * 1000;
 constexpr uint32_t kDimMs = 60000;
 constexpr uint8_t kBrightness = 140;
 constexpr uint8_t kDimBrightness = 22;
@@ -108,17 +111,16 @@ Effect biteEffect, deltaEffect, listWindow;
 struct FedEffect : Effect {
   uint32_t queuedAt = 0;
   uint32_t tick = 0;   // 125 ms screen ticks since the pat began
-  uint32_t age = 0;    // ms on the pat's own clock (kPatSlow times slower than real time)
+  uint32_t age = 0;    // ms on the pat's own clock (kPatSlowX10 / 10 times slower than real time)
   uint32_t frame = 0;  // the pose, one per kFrameMs of the pat's clock
   int previousLit = -1;
   bool soundPending = false;
 
   int showFrame(uint32_t now) {
-    if (pending && now - queuedAt > 60000) *this = {};
-    if (pending && now - queuedAt >= kPatPeak * kFrameMs * kPatSlow) soundPending = false;
+    if (pending && now - queuedAt > kPatWaitMs) *this = {};
     if (!show(now, kPatMs)) return -1;
     tick = (now - *start) / kFrameMs;
-    age = tick * kFrameMs / kPatSlow;
+    age = tick * kFrameMs * 10 / kPatSlowX10;
     frame = age / kFrameMs;
     return frame;
   }
@@ -173,7 +175,8 @@ void ui::updateBeaver(const Beaver& before, const Beaver& after) {
   }
 }
 
-// The list can defer the picture for a minute. Yum belongs to the live rise only (Dec 15).
+// The yum goes with the picture: a celebration that waits behind a card or the list plays its sound when it shows,
+// never while something else is on screen (Sahar, Dec 16).
 void ui::pollFedSound(const Board& board) {
   if (!fedEffect.soundPending) return;
   if (board.muted || !(board.talkMode || board.chimeMode) ||
@@ -182,13 +185,18 @@ void ui::pollFedSound(const Board& board) {
     return;
   }
   const bool visible = shownLayout == Layout::Face && !fedEffect.pending && fedEffect.start;
-  const uint32_t frame = visible ? fedEffect.frame : (millis() - fedEffect.queuedAt) / (kFrameMs * kPatSlow);
+  if (!visible) return;
+  const uint32_t frame = fedEffect.frame;
   if (frame < kPatPeak) return;
   // A slow frame can skip the first tick of the flash. Never retry over speech (Dec 15).
   fedEffect.soundPending = false;
   if ((frame - kPatPeak) * kFrameMs < kFedFlashMs) {
     Serial.println(audio::playYum() ? "[bb] yum" : "[bb] yum skipped: the speaker is busy");
   }
+}
+
+bool ui::fedCelebrating(uint32_t now) {
+  return shownLayout == Layout::Face && fedEffect.start && now - *fedEffect.start < kPatMs;
 }
 
 #ifdef BEAVER_DEV_CONSOLE

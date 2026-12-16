@@ -179,6 +179,8 @@ struct Board {
   uint8_t taskCount = 0;
 };
 void pollFedSound(const Board& board);
+// The belly pat is playing on the beaver's own screen: cards wait until it is done (Sahar, Dec 16).
+bool fedCelebrating(uint32_t now);
 
 // The undo timer every button that acts uses: a touch starts it, the button's fill drains over `durationMs`, a second
 // touch undoes it, and only when it runs out does the action happen. One component, so every button feels the same.

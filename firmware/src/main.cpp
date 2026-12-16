@@ -1145,7 +1145,7 @@ bool sendCardSuggestion(const ui::Choice& card) {
 void updateCardHold() {
   const bool busy = choice.countdown.running() || panelTimer.running() || choice.pressed >= 0 || panelPressed >= 0 ||
                     gesture.target == Target::Voice || audio::recording() || voice.writing() ||
-                    (choice.active && choice.compact);
+                    (choice.active && choice.compact) || ui::fedCelebrating(millis());
   if (board.card && board.cardHeld != busy) redraw = true;
   board.cardHeld = busy;
   if (!socketUp || !net::cardQueue || cardHoldSent == busy) return;
