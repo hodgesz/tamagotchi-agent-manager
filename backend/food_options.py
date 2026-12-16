@@ -713,6 +713,10 @@ class FoodChoices:
 
     # ---- the beaver -> DevinDash
 
+    def accepts_voice(self, card_id: str) -> bool:
+        """Only the presented reorder card or its own draft may take this reply."""
+        return self.menu is not None and not self.loading and (self.draft or self.card or {}).get("id") == card_id
+
     async def from_device(self, frame: dict | bytes) -> bool:
         """True when the frame was for a card of ours (it never reaches DevinDash, whose server closes the socket on a
         frame type it does not know, such as `choose`)."""
@@ -761,6 +765,9 @@ class FoodChoices:
             text = (await self._transcribe(pcm)).strip() if len(pcm) >= MIN_WORDS_BYTES else ""
         except Exception as exc:
             log.warning("food: transcription failed (%s)", type(exc).__name__)
+        await self.show_draft(turn, text)
+
+    async def show_draft(self, turn: object, text: str) -> None:
         frames: list = [{"type": "transcript", "turn": turn, "text": ""}]  # the device's "Writing down..." ends
         if text and self.shown:
             self.draft = {

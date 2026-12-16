@@ -29,6 +29,10 @@ bool remoteConnected();
 // Prints every network the radio can see (2.4 GHz only) to USB serial.
 void scanWifi();
 bool send(const char* type, const int64_t* id = nullptr, const String* total = nullptr);
+// Set by a board with "ptt_targets": true, cleared when the socket drops: only then does a
+// hold name its target, so an older service (and DevinDash's relay behind it) never sees fields it rejects.
+extern bool pttTargets;
+bool startTurn(uint32_t turn, const char* origin, const String& card);
 bool sendTurn(const char* type, uint32_t turn);
 // The option you touched on a decision card: {"type":"choose","id":<card id>,"index":<option>}, plus
 // "method": "pickup" | "delivery" for a past order on the reorder card (Dec 9).

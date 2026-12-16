@@ -15,6 +15,7 @@ import unicodedata
 import wave
 from array import array
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import WebSocket
@@ -35,6 +36,8 @@ SAMPLE_RATE, SAMPLE_WIDTH = 16_000, 2
 FRAME_BYTES = SAMPLE_RATE * SAMPLE_WIDTH // 10  # 100 ms
 MAX_PTT_BYTES = 15 * SAMPLE_RATE * SAMPLE_WIDTH
 NO_EARS = "I can't hear yet. Voice needs a speech key on the Mac."
+CARD_GONE = "That question moved on. Nothing sent."
+DASH_BUSY = "DevinDash is open. Nothing sent. Try again after you close it."
 SEND_SECONDS = 5.0
 _FOLD = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "…": "..."})
 
@@ -78,6 +81,20 @@ def device_state(snapshot: dict) -> dict:
 
 ROW_TARGET_SECONDS = 30.0  # a "Say it" press is for the very next utterance only
 BOARD_ROWS = 5  # two beside the beaver, three under it (each row is two lines: what, then where and who)
+BOARD_TITLE_CHARS = 80
+
+
+@dataclass(frozen=True)
+class _Press:
+    """Where this hold began. A later press and a slow transcription cannot change it."""
+    held: str | None = None
+    card: str | None = None
+    task_card: str | None = None
+    row: str | None = None
+    agent: str | None = None
+    presented: str | None = None  # the device's choice id, independent of the lab's current card
+    food: FoodChoices | None = None
+    rejection: str = ""
 
 
 def board_footer(view: dict | None) -> str:
@@ -151,6 +168,9 @@ def device_board(snapshot: dict) -> dict:
     return {
         "type": "board", "show": True, "focus": bool(snapshot.get("focus")), "muted": bool(snapshot.get("muted")),
         "orders_test": bool(snapshot.get("orders_test")),  # food orders are a dry run: the cart says so before Order
+        # Holds may name their target (ptt_start origin, card_id). A beaver that never saw this sends plain turns,
+        # which an older service and the DevinDash relay behind it accept (Sol, Dec 16).
+        "ptt_targets": True,
         "beep": int(snapshot.get("beep") or 0),  # goes up when a chat's cache has 10 minutes left: one soft beep
         "beep2": int(snapshot.get("beep2") or 0),  # ... and at 5 minutes left: two beeps (cache_watch.py)
         # Chime only (Dec 15): the beaver plays its done chime when `chime` goes up, its needs-you chime on `chime2`.
@@ -163,7 +183,7 @@ def device_board(snapshot: dict) -> dict:
         "headline": headline,
         "today": today,
         "rows": [
-            {"title": ascii_text(s["name"])[:80], "tag": ascii_text(s["tag"])[:14], "agent": s["agent"],
+            {"title": ascii_text(s["name"])[:BOARD_TITLE_CHARS], "tag": ascii_text(s["tag"])[:14], "agent": s["agent"],
              # The project only (Dec 15, Sahar): the row's logo already says which agent.
              "where": ascii_text(s.get("repo") or s["tag"].lower())[:40],
              "state": s["state"], "age": max(0, int(snapshot["now"] - s["since"])),
@@ -303,6 +323,7 @@ class DeviceLink:
         on_card: Callable[[str, dict, Callable[[int], bool]], Awaitable[None]] | None = None,
         on_dismiss: Callable[[], Awaitable[None]] | None = None,
         on_choose: Callable[[str, int], Awaitable[None]] | None = None,
+        on_choice_text: Callable[[str, str], bool] | None = None,
         on_mute: Callable[[], Awaitable[None]] | None = None,
         on_open_row: Callable[[str], Awaitable[None]] | None = None,
         on_row_text: Callable[[str, str], Awaitable[None]] | None = None,
@@ -358,12 +379,11 @@ class DeviceLink:
         self._page_tap: dict[WebSocket, bool | None] = {}  # a tap during that look, including its Refresh flag
         self._held_id = held_id
         self._on_dash_return = on_dash_return
-        self._press_held: dict[WebSocket, str | None] = {}  # the request held when each beaver was last pressed
-        self._card_at_press: dict[WebSocket, str | None] = {}  # the card on screen when each hold began
         self._heard_ids: dict[WebSocket, set[str]] = {}     # requests each beaver has read out
         self._on_tap = on_tap
         self._on_dismiss = on_dismiss
         self._on_choose = on_choose
+        self._on_choice_text = on_choice_text
         self._on_mute = on_mute
         self._on_open_row = on_open_row
         self._on_row_text = on_row_text
@@ -371,10 +391,7 @@ class DeviceLink:
         self._on_send_suggestion = on_send_suggestion
         self._on_later = on_later  # (card id, back): Later put a card aside, or its row brought it back
         self._on_menu = on_menu
-        self._row_target: dict[WebSocket, tuple[str, float]] = {}  # "Say it": the session the next words are for
-        self._task_agent: dict[WebSocket, tuple[str, float]] = {}  # New task: the agent the next words are a task for
         self._on_task_text, self._on_task_redo = on_task_text, on_task_redo
-        self._task_at_press: dict[WebSocket, str | None] = {}  # the task start card on screen when each hold began
         self._choice: dict | None = None  # the decision card up now, sent again to a beaver that says hello
         self._on_utterance = on_utterance
         self._transcribe = transcribe
@@ -419,11 +436,8 @@ class DeviceLink:
         self._dash_mood.pop(ws, None)
         self._streaming.discard(ws)
         self._boards.discard(ws)
-        self._press_held.pop(ws, None)
         self._heard_ids.pop(ws, None)
         self._played.pop(ws, None)
-        self._task_agent.pop(ws, None)
-        self._task_at_press.pop(ws, None)
 
     def ordering(self) -> bool:
         """A beaver is ordering food: DevinDash has it, so no task card goes up."""
@@ -725,13 +739,84 @@ class DeviceLink:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _heard(self, ws: WebSocket, turn: int, pcm: bytes, held_for: tuple[str, float] | None = None,
-                     task_for: tuple[str, float] | None = None, task_card: str | None = None,
-                     press: tuple[str | None, str | None] | None = None) -> None:
-        """`press`: the held request and the card on screen when this hold began, kept with the turn itself: a later
-        press must never lend its request to a slow transcription of an earlier one (Sol, Dec 15)."""
-        press_held, press_card = press if press is not None else (self._press_held.get(ws), self._card_at_press.get(ws))
+    async def _start_turn(self, ws: WebSocket, msg: dict, selection: tuple[str, str, float] | None
+                          ) -> _Press | FoodChoices | DevinDashSession:
+        """Only an untargeted turn may go to the live relay. Its owner keeps every frame through end or cancel."""
+        session = self._dash.get(ws)
+        origin = msg.get("origin")
+        if origin == "card" or "card_id" in msg:
+            # The card id alone says where these words go: a selection left by an unsent hold is dropped, not used.
+            card = msg.get("card_id")
+            if not isinstance(card, str) or not card or origin not in (None, "card"):
+                return _Press(rejection=CARD_GONE)
+            food = self._food.get(ws) if session is not None else None
+            if food is not None and food.accepts_voice(card):
+                session.touch()
+                return _Press(presented=card, food=food)
+            # A lab card: a DevinDash page still opening, or connected but not yet showing, may never take the
+            # screen, so whether it did is decided after speech (_answer_card), not at the press (Sol, Dec 16).
+            return _Press(presented=card)
+        if selection is not None or origin is not None:
+            if selection is None:
+                return _Press(rejection="That selection expired. Nothing sent.")
+            target, name, selected_at = selection
+            row = target == "row_target"
+            if origin not in (None, "row" if row else "task") or time.monotonic() - selected_at >= ROW_TARGET_SECONDS:
+                return _Press(rejection="That selection expired. Pick the chat again. Nothing sent." if row else
+                              "That selection expired. Pick the agent again. Nothing started.")
+            # DevinDash may own the screen by release, or a page that was opening may have failed: _heard decides.
+            return _Press(row=name) if row else _Press(agent=name)
+        if session is not None:
+            food = self._food.get(ws)
+            if food and await food.from_device(msg):
+                session.touch()
+                return food
+            await session.from_device(msg)
+            return session
+        # Older firmware sends only a turn number over a card. Keep its press snapshot and command routing.
+        task = self._task_card if ws in self._boards else None
+        redo = task.get("id") if task and task.get("kind") == "start" else None
+        return _Press(self._held_id(), self.current_choice_id(), redo)
+
+    async def _answer_card(self, ws: WebSocket, turn: int, press: _Press, text: str) -> None:
+        card = press.presented
+        assert card is not None
+        if not text:
+            await self._say("Sorry, I did not catch that.")
+        elif press.food is not None:
+            if self._food.get(ws) is not press.food or not press.food.accepts_voice(card):
+                return await self._reject_turn(ws, turn, CARD_GONE)
+            return await press.food.show_draft(turn, text)  # the food card clears its own transcript
+        elif ws in self._dash or ws in self._dash_starting:
+            return await self._reject_turn(ws, turn, DASH_BUSY)
+        elif card.startswith(TASK_CHOICE):
+            task = self._task_card
+            if not task or task.get("kind") != "start" or card != TASK_CHOICE + str(task["id"]) or not self._on_task_redo:
+                return await self._reject_turn(ws, turn, CARD_GONE)
+            await self._on_task_redo(task["id"], text)
+        elif not self._on_choice_text or not self._on_choice_text(card, text):
+            return await self._reject_turn(ws, turn, CARD_GONE)
+        await self._clear_turn(ws, turn)
+
+    async def _reject_turn(self, ws: WebSocket, turn: int, reason: str) -> None:
+        # Lab speech is muted on a beaver in DevinDash. Give that beaver a visible answer too.
+        await self._clear_turn(ws, turn, rejected=True)
+        await self._say(reason)
+
+    async def _clear_turn(self, ws: WebSocket, turn: int, *, rejected: bool = False) -> None:
+        # Never paint a lab state over a food session that opened during the hold.
+        state = [self._state] if self._state and ws not in self._dash else []
+        transcript = {"type": "transcript", "turn": turn, "text": ""}
+        if rejected:
+            transcript["rejected"] = True
+        await self._send(ws, [transcript, *state])
+
+    async def _heard(self, ws: WebSocket, turn: int, pcm: bytes, press: _Press) -> None:
+        if press.rejection:
+            return await self._reject_turn(ws, turn, press.rejection)
         if self._transcribe is None:
+            if press.presented or press.agent is not None or press.row is not None:
+                return await self._reject_turn(ws, turn, NO_EARS)
             await self._say(NO_EARS)
         else:
             text = ""
@@ -743,36 +828,42 @@ class DeviceLink:
                 if "Timeout" in type(exc).__name__ or "Connection" in type(exc).__name__:
                     # Not your voice: the speech service did not answer in time. Say so, and nothing else happens.
                     await self._say("The network is slow. Try again.")
-                    await self._send(ws, [{"type": "transcript", "turn": turn, "text": ""},
-                                          *([self._state] if self._state else [])])
+                    await self._clear_turn(ws, turn)
                     return
             # local log only: what speech-to-text made of the hold, and how much audio it got
             log.info("heard: %r (%.1f s of audio)", text, len(pcm) / (SAMPLE_RATE * SAMPLE_WIDTH))
             if text:
                 await self._send(ws, [{"type": "transcript", "turn": turn, "text": ascii_text(text)}])
+            if press.presented is not None:
+                await self._answer_card(ws, turn, press, text)
+                return
             if ws in self._dash_starting or ws in self._dash:
+                if press.row is not None or press.agent is not None:
+                    return await self._reject_turn(ws, turn, DASH_BUSY)
                 return  # a food request from this beaver is already on its way to DevinDash
-            if task_for is not None and time.monotonic() - task_for[1] < ROW_TARGET_SECONDS:
+            if press.agent is not None:
                 # Held on an agent of the New task screen: these words are a task for that agent, nothing else.
                 if self._on_task_text is not None:
-                    await self._on_task_text(task_for[0], text)
+                    await self._on_task_text(press.agent, text)
                 else:
-                    await self._say("Voice tasks are off. Nothing started.")
-                await self._send(ws, [{"type": "transcript", "turn": turn, "text": ""}, *([self._state] if self._state else [])])
+                    return await self._reject_turn(ws, turn, "Voice tasks are off. Nothing started.")
+                await self._clear_turn(ws, turn)
                 return
-            if task_card is not None and self._on_task_redo is not None and self._task_card \
-                    and self._task_card.get("id") == task_card:
-                await self._on_task_redo(task_card, text)  # said over the New task card (Redo): it replaces the task
-                await self._send(ws, [{"type": "transcript", "turn": turn, "text": ""}, *([self._state] if self._state else [])])
+            if press.row is not None:
+                if press.row and self._on_row_text is not None:
+                    await self._on_row_text(press.row, text)
+                else:
+                    return await self._reject_turn(ws, turn, "That chat is unavailable. Nothing sent.")
+                await self._clear_turn(ws, turn)
                 return
-            target = held_for
-            if target is not None and time.monotonic() - target[1] < ROW_TARGET_SECONDS and self._on_row_text is not None:
-                await self._on_row_text(target[0], text)  # "Say it" on a row's panel: these words are for that chat
-                await self._send(ws, [{"type": "transcript", "turn": turn, "text": ""}, *([self._state] if self._state else [])])
+            if press.task_card is not None and self._on_task_redo is not None and self._task_card \
+                    and self._task_card.get("id") == press.task_card:
+                await self._on_task_redo(press.task_card, text)  # said over the New task card (Redo): it replaces the task
+                await self._clear_turn(ws, turn)
                 return
             # Words said over a draft are its Redo, never a new food request (a draft is the one compact card).
             redo = isinstance(self._choice, dict) and bool(self._choice.get("compact")) and \
-                self._choice.get("id") == press_card
+                self._choice.get("id") == press.card
             wants_food = bool(text and not redo and self._dash_url and self._route and await self._route(text) == "food")
             if wants_food and self._on_food_draft is not None:
                 # Your words as a draft first, like every spoken prompt (Dec 4): only Send hands them to DevinDash.
@@ -785,7 +876,7 @@ class DeviceLink:
                         await self._say("DevinDash did not get that. Try again.")
                     finally:
                         self._dash_started(ws)
-                await self._send(ws, [{"type": "transcript", "turn": turn, "text": ""}, *([self._state] if self._state else [])])
+                await self._clear_turn(ws, turn)
                 return
             if wants_food:
                 self._dash_starting.add(ws)
@@ -795,15 +886,15 @@ class DeviceLink:
                 finally:
                     self._dash_started(ws)
             # An empty utterance still gets an answer ("did not catch that"), so a hold is never met with silence.
-            held = press_held
+            held = press.held
             await self._on_utterance(text, {
                 "held_at_press": held, "heard": held is not None and held in self._heard_ids.get(ws, set()),
-                "card_at_press": press_card, "card_now": self.current_choice_id(),
+                "card_at_press": press.card, "card_now": self.current_choice_id(),
                 "ms": len(pcm) * 1000 // (SAMPLE_RATE * SAMPLE_WIDTH),
             })
         # Clear the heard line and redraw: the firmware keeps showing the transcript while its mood is
         # "thinking", which is also our mood for "sessions are working".
-        await self._send(ws, [{"type": "transcript", "turn": turn, "text": ""}, *([self._state] if self._state else [])])
+        await self._clear_turn(ws, turn)
 
     async def serve(self, ws: WebSocket, snapshot: dict, auth: Session | None = None) -> None:
         if auth is None:  # the loopback browser still speaks plain JSON and PCM
@@ -812,10 +903,9 @@ class DeviceLink:
             self._auth[ws] = auth
         log.info("device %s connected", getattr(ws.client, "host", "?"))
         self._clients[ws] = asyncio.Lock()
-        recording: bytearray | None = None
-        held_for: tuple[str, float] | None = None
-        task_for: tuple[str, float] | None = None
-        press: tuple[str | None, str | None] | None = None
+        recording = bytearray()
+        selection: tuple[str, str, float] | None = None  # row or task agent for the very next hold on this socket
+        owner: _Press | FoodChoices | DevinDashSession | None = None
         turn = 0
         try:
             self._state = self._state or device_state(snapshot)
@@ -843,7 +933,7 @@ class DeviceLink:
                 kind = msg.get("type") if isinstance(msg, dict) else None
                 refresh = msg.get("refresh") if kind == "food_page" and isinstance(msg.get("refresh"), bool) else None
                 # Count even ignored frames, but never record or forward a remote mic turn (Dec 15).
-                if auth is not None and auth.remote and (isinstance(msg, bytes) or kind in ("ptt_start", "ptt_end")):
+                if auth is not None and auth.remote and (isinstance(msg, bytes) or kind in ("ptt_start", "ptt_end", "ptt_cancel")):
                     continue
                 # Nor answer a task card from the public path without BEAVER_TASKS_LAN, even one made before away mode
                 # was turned on (Sol, Dec 15). DevinDash's own Order and Cancel go on below.
@@ -851,8 +941,42 @@ class DeviceLink:
                         kind == "task_agent" or (kind in ("confirm_hold", "cancel") and self._task_card is not None)
                         or (kind == "choose" and str(msg.get("id", "")).startswith(TASK_CHOICE))):
                     continue
+                # A page open can finish between any two frames, even between row_target and ptt_start.
+                if kind == "row_target" and isinstance(msg.get("key"), str):
+                    selection = (kind, msg["key"], time.monotonic())
+                    continue
+                if kind == "task_agent" and msg.get("agent") in TASK_AGENTS:
+                    selection = (kind, msg["agent"], time.monotonic())
+                    continue
+                if kind == "ptt_start":
+                    if type(msg.get("turn")) is not int:
+                        continue
+                    if owner is not None and not isinstance(owner, _Press):
+                        await owner.from_device({"type": "ptt_cancel", "turn": turn})
+                    turn, recording = msg["turn"], bytearray()
+                    selected, selection = selection, None
+                    owner = await self._start_turn(ws, msg, selected)
+                    continue
+                if isinstance(msg, bytes) or kind in ("ptt_end", "ptt_cancel"):
+                    if kind is not None and msg.get("turn", turn) != turn:
+                        continue
+                    if isinstance(owner, _Press):
+                        if isinstance(msg, bytes):
+                            recording += msg
+                            if len(recording) > MAX_PTT_BYTES:
+                                await ws.close(code=1009)
+                                break
+                        elif kind == "ptt_end":
+                            self._spawn(self._heard(ws, turn, bytes(recording), owner))
+                    elif owner is not None:
+                        await owner.from_device(msg)
+                    if kind is not None:
+                        owner, recording = None, bytearray()
+                        if kind == "ptt_cancel":
+                            selection = None
+                    continue
                 session = self._dash.get(ws)
-                if session is not None:  # ordering food: everything the device does goes to DevinDash
+                if session is not None:  # non-voice controls belong to the current session
                     if kind == "hello":
                         continue
                     if auth is None and self.real_orders and kind == "confirm_hold":
@@ -870,13 +994,6 @@ class DeviceLink:
                         session.touch()  # DevinDash never sees it, but you are not idle
                     else:
                         await session.from_device(msg)
-                    continue
-                if isinstance(msg, bytes):
-                    if recording is not None:
-                        recording += msg
-                        if len(recording) > MAX_PTT_BYTES:
-                            await ws.close(code=1009)
-                            break
                     continue
                 if kind == "hello" and msg.get("stream") is True:
                     self._streaming.add(ws)
@@ -918,34 +1035,12 @@ class DeviceLink:
                 elif kind == "send_suggestion" and self._on_send_suggestion is not None and isinstance(msg.get("key"), str):
                     wait = msg.get("wait") if type(msg.get("wait")) is int else None
                     self._spawn(self._on_send_suggestion(msg["key"], wait))
-                elif kind == "row_target" and isinstance(msg.get("key"), str):
-                    self._row_target[ws] = (msg["key"], time.monotonic())  # the hold that follows talks to this chat
-                elif kind == "task_agent" and msg.get("agent") in TASK_AGENTS:
-                    self._task_agent[ws] = (msg["agent"], time.monotonic())  # the hold that follows is a task for it
                 elif kind == "open_row" and self._on_open_row is not None and isinstance(msg.get("key"), str):
                     self._spawn(self._on_open_row(msg["key"]))  # "Open on Mac" on a row's panel
                 elif kind == "mute_toggle" and self._on_mute is not None:
                     self._spawn(self._on_mute())  # swipe up: total silence on or off
                 elif kind == "dismiss" and self._on_dismiss is not None:
                     self._spawn(self._on_dismiss())  # swipe down: quiet the reminders of what is waiting now
-                elif kind == "ptt_start" and isinstance(msg.get("turn"), int):
-                    recording, turn = bytearray(), msg["turn"]
-                    # The chat this hold is for, taken now: a second hold before this one is transcribed must not
-                    # take it over (Codex review, Dec 3).
-                    held_for = self._row_target.pop(ws, None)
-                    task_for = self._task_agent.pop(ws, None)
-                    task_card = self._task_card if ws in self._boards else None
-                    self._task_at_press[ws] = task_card.get("id") if task_card and task_card.get("kind") == "start" else None
-                    self._press_held[ws] = self._held_id()
-                    self._card_at_press[ws] = self.current_choice_id()
-                    press = (self._press_held[ws], self._card_at_press[ws])
-                elif kind == "ptt_cancel":
-                    recording = None
-                    self._row_target.pop(ws, None)  # a cancelled Reply hold: the next words are not for that chat
-                    self._task_agent.pop(ws, None)  # nor a cancelled hold on an agent of the New task screen
-                elif kind == "ptt_end" and recording is not None:
-                    self._spawn(self._heard(ws, turn, bytes(recording), held_for, task_for, self._task_at_press.get(ws), press))
-                    recording = None
                 elif kind == "speak_done" and isinstance(msg.get("id"), int):
                     played = self._played.setdefault(ws, set())
                     played.add(msg["id"])

@@ -84,6 +84,11 @@ hooks and you want permission or question cards. Two options are available.
 `--approvals` lets the device answer permission requests (also set `BEAVER_APPROVALS=true` in `backend/.env`), and
 `--answers` makes a turn that ends on a question wait up to 75 s for your spoken answer.
 
+**Replies from the beaver.** When you Send a reply, the service pastes it into that chat's own box in Cursor and
+presses Return, through a small helper it builds on start (`scripts/ax_send`, needs Xcode's command line tools).
+macOS asks once for Accessibility access for the app that runs the service (System Settings, Privacy & Security,
+Accessibility). Without it, the beaver copies your words for you to paste.
+
 **Codex.** The service reads recent local CLI and app rollouts from `~/.codex/sessions`. To also receive
 turn-completion notifications, run the installer with Python 3.11 or newer. It preserves the existing notify command.
 When Codex Computer Use is configured, its client runs the Beaver notifier through `--previous-notify`.

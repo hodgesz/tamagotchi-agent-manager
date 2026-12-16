@@ -211,6 +211,273 @@ def _hold(turn, agent=None):
         {"type": "ptt_start", "turn": turn}, b"\x01\x00" * 8000, {"type": "ptt_end", "turn": turn}]
 
 
+def test_a_hold_names_the_visible_card_even_after_another_draft_covers_it(monkeypatch):
+    from unittest.mock import AsyncMock
+    from watch_serve import create_watch_app
+
+    async def scenario():
+        app = create_watch_app("secret", usage_file=None)
+        link = app.state.device
+        link._transcribe = AsyncMock(return_value="My usual lunch")
+        link._route = AsyncMock(return_value="food")
+        link._dash_url = "unused"
+        link._say = AsyncMock()
+        shown = asyncio.Queue()
+        choice = link.choice
+
+        async def show(card):
+            await choice(card)
+            if card:
+                shown.put_nowait(card)
+
+        monkeypatch.setattr(link, "choice", show)
+        replies, cards = [], []
+        for sid in ("a", "b"):
+            await app.state.watcher.update("codex", sid, name=sid, state="working", quiet=True)
+            replies.append(asyncio.create_task(link._on_row_text("codex:" + sid, "First try")))
+            cards.append(await asyncio.wait_for(shown.get(), 1))
+        a, b = cards
+        assert link.current_choice_id() == b["id"]
+        hold = _hold(1)
+        hold[0].update(origin="card", card_id=a["id"])
+        await _serve(link, hold)
+        redo = await asyncio.wait_for(shown.get(), 1)
+        assert (redo["source_card"], redo["key"], redo["question"]) == (a["id"], "codex:a", "My usual lunch")
+        await link._on_choose(redo["id"], redo["options"].index("Delete"))
+        await asyncio.wait_for(replies[0], 1)
+        assert link.current_choice_id() == b["id"]
+        await _serve(link, hold)  # the old id has closed. The same words must not redo B or start a food request.
+        link._say.assert_awaited_once()
+        assert "moved on" in link._say.await_args.args[0]
+        link._route.assert_not_awaited()
+        assert link.current_choice_id() == b["id"] and not replies[1].done()
+        await link._on_choose(b["id"], b["options"].index("Delete"))
+        await asyncio.wait_for(replies[1], 1)
+
+    asyncio.run(scenario())
+
+
+def test_an_explicit_task_redo_cannot_follow_a_replacement_or_fall_through():
+    from unittest.mock import AsyncMock
+
+    async def transcribe(pcm):
+        link._task_card = {"id": "b", "kind": "start"}
+        return "Try again"
+
+    redo, general, say = AsyncMock(), AsyncMock(), AsyncMock()
+    link = DeviceLink(on_tap=_nothing, on_utterance=general, say=say, transcribe=transcribe, on_task_redo=redo)
+    link._task_card = {"id": "a", "kind": "start"}
+    first, second, missing = _hold(1), _hold(2), _hold(3)
+    first[0].update(origin="card", card_id="task:a")
+    second[0].update(origin="card", card_id="task:b")
+    missing[0].update(origin="card")
+    asyncio.run(_serve(link, first + second + missing))
+    redo.assert_awaited_once_with("b", "Try again")
+    general.assert_not_awaited()
+    assert say.await_count == 2
+
+
+def test_legacy_holds_keep_the_current_card_snapshot_and_new_holds_need_their_selection():
+    from unittest.mock import AsyncMock, Mock
+    from server import valid_message
+
+    general, choice, say = AsyncMock(), Mock(), AsyncMock()
+    transcribe = AsyncMock(return_value="Yes")
+    link = DeviceLink(on_tap=_nothing, on_utterance=general, say=say, transcribe=transcribe, on_choice_text=choice)
+    link._choice = {"type": "choice", "id": "b"}
+    row, task, legacy = _hold(1), _hold(2), _hold(3)
+    row[0]["origin"], task[0]["origin"] = "row", "task"
+    for start in (row[0], task[0], legacy[0], {**legacy[0], "origin": "card", "card_id": "a"}):
+        assert valid_message(start, "client_to_server")
+    asyncio.run(_serve(link, row + task + legacy))
+    assert say.await_count == 2 and transcribe.await_count == 1
+    choice.assert_not_called()
+    general.assert_awaited_once()
+    voice = general.await_args.args[1]
+    assert voice["card_at_press"] == voice["card_now"] == "b"
+
+
+@pytest.mark.parametrize("probe", ["opening", "connected"])
+def test_a_card_hold_is_answered_when_a_dash_page_that_was_opening_never_opens(probe):
+    """Sol, Dec 16: a swipe to the food page starts a probe; if it fails before release, the card still gets the words,
+    whether the probe was still opening or had already connected."""
+    from unittest.mock import AsyncMock, Mock
+
+    choice, say = Mock(return_value=True), AsyncMock()
+    link = DeviceLink(on_tap=_nothing, on_utterance=AsyncMock(), say=say,
+                      transcribe=AsyncMock(return_value="Ship it"), on_choice_text=choice)
+    hold = _hold(1)
+    hold[0].update(origin="card", card_id="a")
+
+    class Beaver(_Socket):
+        async def receive(self):
+            if len(self.frames) == 3:  # the probe is pending when the hold starts
+                if probe == "opening":
+                    link._dash_starting.add(self)
+                else:
+                    link._dash[self] = AsyncMock()
+            elif len(self.frames) == 1:  # and fails before the finger lifts
+                link._dash_starting.discard(self)
+                link._dash.pop(self, None)
+            return await super().receive()
+
+    async def scenario():
+        await link.serve(Beaver([_HELLO, *hold]), {})
+        await asyncio.sleep(0.1)
+
+    link._state, link._board = _FREE, {"type": "board", "show": True}
+    asyncio.run(scenario())
+    choice.assert_called_once_with("a", "Ship it")
+    say.assert_not_awaited()
+
+
+@pytest.mark.parametrize("origin", ["row", "task", None])
+@pytest.mark.parametrize("opens", ["before_start", "after_start", "before_end"])
+def test_a_pending_dash_open_never_gets_a_targeted_turn_or_its_tail(origin, opens):
+    from unittest.mock import AsyncMock
+
+    general, target, say, session = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+    transcribe = AsyncMock(return_value="Yes")
+    link = DeviceLink(on_tap=_nothing, on_utterance=general, say=say, transcribe=transcribe,
+                      on_row_text=target, on_task_text=target)
+    selection = {"type": "task_agent", "agent": "devin"} if origin == "task" else {"type": "row_target", "key": "codex:a"}
+    hold = _hold(1)
+    if origin:
+        hold[0]["origin"] = origin
+
+    class Beaver(_Socket):
+        async def receive(self):
+            if len(self.frames) == {"before_start": 3, "after_start": 2, "before_end": 1}[opens]:
+                link._dash[self] = session
+            return await super().receive()
+
+    beaver = Beaver([_HELLO, selection, *hold])
+    link._state, link._board = _FREE, {"type": "board", "show": True}
+    asyncio.run(link.serve(beaver, {}))
+    session.from_device.assert_not_awaited()
+    # Whether DevinDash took the screen is decided after speech, never at the press (a page that is opening may fail).
+    transcribe.assert_awaited_once_with(hold[1])
+    target.assert_not_awaited()
+    general.assert_not_awaited()
+    say.assert_awaited_once()
+    assert "Nothing sent" in say.await_args.args[0]
+    assert beaver.sent[-1] == {"type": "transcript", "turn": 1, "text": "", "rejected": True}
+
+
+@pytest.mark.parametrize("end", ["ptt_cancel", "ptt_end"])
+def test_a_relay_turn_stays_with_the_session_that_received_start(end):
+    from unittest.mock import AsyncMock, call
+
+    first, second = AsyncMock(), AsyncMock()
+    link = DeviceLink(on_tap=_nothing, on_utterance=_nothing, say=_nothing)
+    hold = _hold(1)
+    hold[-1]["type"] = end
+
+    class Beaver(_Socket):
+        async def receive(self):
+            link._dash[self] = first if len(self.frames) == 3 else second
+            return await super().receive()
+
+    link._state, link._board = _FREE, {"type": "board", "show": True}
+    asyncio.run(link.serve(Beaver(hold), {}))
+    assert first.from_device.await_args_list == [call(frame) for frame in hold]
+    second.from_device.assert_not_awaited()
+
+
+def test_cancelling_a_local_hold_after_dash_opens_releases_only_that_turn():
+    from unittest.mock import AsyncMock, call
+
+    session, transcribe, say = AsyncMock(), AsyncMock(), AsyncMock()
+    link = DeviceLink(on_tap=_nothing, on_utterance=_nothing, say=say, transcribe=transcribe)
+    first, second = _hold(1), _hold(2)
+    first[-1]["type"] = "ptt_cancel"
+
+    class Beaver(_Socket):
+        async def receive(self):
+            if len(self.frames) == 5:  # the local turn has started
+                link._dash[self] = session
+            return await super().receive()
+
+    link._state, link._board = _FREE, {"type": "board", "show": True}
+    asyncio.run(link.serve(Beaver([{"type": "row_target", "key": "codex:a"}, *first, *second]), {}))
+    assert session.from_device.await_args_list == [call(frame) for frame in second]
+    transcribe.assert_not_awaited()
+    say.assert_not_awaited()
+
+
+@pytest.mark.parametrize("selection", [{"type": "row_target", "key": "codex:a"}, {"type": "task_agent", "agent": "devin"}])
+def test_a_slow_turn_keeps_its_destination_even_across_another_hold(monkeypatch, selection):
+    import device_link
+    from unittest.mock import AsyncMock, Mock
+
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(device_link, "time", clock)  # leave asyncio's own clock alone
+    row, task, general, say = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+    second = asyncio.Event()
+
+    async def transcribe(pcm):
+        if len(pcm) == device_link.MAX_PTT_BYTES:
+            await second.wait()
+            clock.monotonic.return_value = 31  # 15 seconds speaking and another 16 transcribing
+            return "The first reply"
+        second.set()
+        return "The next reply"
+
+    link = DeviceLink(on_tap=_nothing, on_utterance=general, say=say, transcribe=transcribe,
+                      on_row_text=row, on_task_text=task)
+    first = [{"type": "ptt_start", "turn": 1}, bytes(device_link.MAX_PTT_BYTES), {"type": "ptt_end", "turn": 1}]
+    asyncio.run(_serve(link, [selection, *first, {"type": "row_target", "key": "codex:b"}, *_hold(2)]))
+    row.assert_any_await("codex:b", "The next reply")
+    if "key" in selection:
+        row.assert_any_await("codex:a", "The first reply")
+        task.assert_not_awaited()
+    else:
+        task.assert_awaited_once_with("devin", "The first reply")
+    assert row.await_count + task.await_count == 2
+    general.assert_not_awaited()
+    say.assert_not_awaited()
+
+
+@pytest.mark.parametrize("selection", [{"type": "row_target", "key": "codex:a"}, {"type": "task_agent", "agent": "devin"}])
+def test_an_expired_selection_reports_the_failure_and_consumes_only_that_hold(monkeypatch, selection):
+    import device_link
+    from unittest.mock import AsyncMock, Mock
+
+    clock = Mock()
+    clock.monotonic.side_effect = [0, device_link.ROW_TARGET_SECONDS]
+    monkeypatch.setattr(device_link, "time", clock)
+    target, general, say = AsyncMock(), AsyncMock(), AsyncMock()
+    transcribe = AsyncMock(return_value="The next reply")
+    link = DeviceLink(on_tap=_nothing, on_utterance=general, say=say, transcribe=transcribe,
+                      on_row_text=target, on_task_text=target)
+    asyncio.run(_serve(link, [selection, *_hold(1), *_hold(2)]))
+    target.assert_not_awaited()
+    say.assert_awaited_once()
+    assert "expired" in say.await_args.args[0]
+    transcribe.assert_awaited_once()
+    general.assert_awaited_once()
+
+
+@pytest.mark.parametrize("ordering", [False, True])
+def test_an_unavailable_chat_never_falls_back_to_a_waiting_chat(ordering):
+    from unittest.mock import AsyncMock
+
+    async def transcribe(pcm):
+        if ordering:  # DevinDash took the screen while the reply was being transcribed
+            link._dash_starting.update(link._clients)
+        return "Yes"
+
+    row, general, say = AsyncMock(), AsyncMock(), AsyncMock()
+    link = DeviceLink(on_tap=_nothing, on_utterance=general, say=say, transcribe=transcribe,
+                      on_row_text=row if ordering else None)
+    asyncio.run(_serve(link, [{"type": "row_target", "key": "codex:a"}, *_hold(1)]))
+    say.assert_awaited_once()
+    assert "Nothing sent" in say.await_args.args[0]
+    row.assert_not_awaited()
+    general.assert_not_awaited()
+
+
 def test_a_hold_on_an_agent_of_the_new_task_screen_is_a_task_for_that_agent_and_nothing_else():
     """The firmware says which agent before it records, like a row's Hold to reply says its chat: those words go to the
     task manager for that agent (never to a waiting chat, the router or DevinDash). The next hold is back to normal, a
@@ -307,6 +574,63 @@ def dash(monkeypatch):
     monkeypatch.setattr(DevinDashSession, "open", connected)
     monkeypatch.setattr(DevinDashSession, "say", say)
     return sessions, say
+
+
+def test_devindash_hides_the_board_between_the_clock_sample_and_the_order(dash):
+    from unittest.mock import AsyncMock
+    from device_link import HIDE_BOARD, device_board
+    from idle_views import IdleFeed
+
+    async def scenario():
+        sessions, _ = dash
+        feed = IdleFeed(clock=lambda: 86390, local=time.gmtime, v1=True)
+        board = device_board({"sessions": [], "idle": feed.board({}, None)})
+        link = DeviceLink(on_tap=_nothing, on_utterance=_nothing, say=_nothing, devindash_url="unused",
+                          voice=AsyncMock(return_value=b"audio"))
+        beaver = _Beaver()
+        link._clients[beaver] = asyncio.Lock()
+        link._boards.add(beaver)
+        await link._send(beaver, [board])
+        await link._start_dash(beaver, 1, "My usual")
+        ordered = {**_FREE, "mood": "ordered", "dry_run": False, "eta": "35 min"}
+        await sessions[0]._send_device([ordered])
+        assert beaver.sent[0]["idle"]["clock"] == 86390
+        assert [f for f in beaver.sent if f["type"] == "board"] == [board, HIDE_BOARD]
+        assert beaver.sent.index(HIDE_BOARD) < beaver.sent.index(ordered)
+        await sessions[0].close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_food_hold_only_drafts_for_its_own_presented_menu(dash, replace):
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        async def transcribe(pcm):
+            if replace:
+                food.frames([_FREE])
+                food.frames([_ORDERS])
+            return "The pho"
+
+        say = AsyncMock()
+        link = DeviceLink(on_tap=_nothing, on_utterance=_nothing, say=say, transcribe=transcribe, devindash_url="unused")
+        beaver = _Beaver()
+        link._clients[beaver] = asyncio.Lock()
+        session, food = await link._open_dash(beaver, "My usual")
+        food.frames([_ORDERS])
+        card = food.card["id"]
+        press = await link._start_turn(beaver, {"origin": "card", "card_id": card, "turn": 1}, None)
+        await link._heard(beaver, 1, bytes(16000), press)
+        if replace:
+            assert food.card["id"] != card and food.draft is None
+            say.assert_awaited_once()
+        else:
+            assert food.draft["question"] == "The pho"
+            say.assert_not_awaited()
+        await session.close()
+
+    asyncio.run(scenario())
 
 
 def test_only_a_real_order_marks_the_saved_list_stale_and_an_eta_change_does_not(tmp_path):

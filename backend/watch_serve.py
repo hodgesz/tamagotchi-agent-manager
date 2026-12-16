@@ -32,6 +32,7 @@ import threading
 import time
 import urllib.parse
 from collections import deque
+from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -57,7 +58,7 @@ from beaver_mood import BeaverMood, lunch_label, quiet_hours
 from cache_watch import CacheBeep, cache_seconds
 from devin_usage import DevinUsage
 from usage import CLAUDE_BRIDGE, CLAUDE_STATUS, ResetWatch, UsageMonitor, codex_usage, device_usage, reset_windows
-from device_link import BOARD_ROWS, SAMPLE_RATE, SAMPLE_WIDTH, DeviceLink, ascii_text, device_board, wav_pcm
+from device_link import BOARD_ROWS, BOARD_TITLE_CHARS, SAMPLE_RATE, SAMPLE_WIDTH, DeviceLink, ascii_text, device_board, wav_pcm
 from suggest import MODEL as SUGGEST_MODEL, ReplySuggester
 from targets import load_targets
 from task_manager import CODEX_MODEL, Pinned, TaskManager, TaskSettings
@@ -655,6 +656,7 @@ def create_watch_app(
         on_tap=lambda: asyncio.sleep(0) if device.has_boards() else watcher.tap(), on_dismiss=watcher.dismiss, on_choose=lambda i, n: on_choose(i, n), on_mute=lambda: watcher.set_muted(not watcher.muted), on_open_row=lambda key: open_row(key), on_row_text=lambda key, text: row_text(key, text),
         on_menu=lambda: show_menu(), first_use=first_use, doordash=doordash, wall=clock,
         on_food_draft=lambda text: food_draft(text),
+        on_choice_text=lambda card_id, text: choice_text(card_id, text),
         # DevinDash's own voice: silent with Mute, and with Focus too; its screens still show every step (Dec 4).
         muted=lambda: watcher.muted or watcher.focus,
         on_clear_row=lambda key, since: clear_row(key, since),
@@ -1159,15 +1161,19 @@ def create_watch_app(
         await process.wait()
         log.info("opened %s on the Mac", source)
 
-    async def review_draft(sid: str, text: str, agent: str, name: str) -> str | None:
+    async def review_draft(sid: str, text: str, agent: str, name: str, *, key: str = "", source_card: str = "") -> str | None:
         """Your spoken words on the beaver's screen as a draft: Send them, Redo (hold and say it again), or Delete.
         The words to send, "" when you deleted them, None when nobody chose in time."""
         draft = text[:DRAFT_CHARS]  # what Send sends is exactly what the beaver shows (Codex, Dec 4)
         while True:
+            draft_id = secrets.token_hex(6)
+            extra = {"compact": True, "other_label": "Redo"}
+            if source_card:
+                extra["source_card"] = source_card
             choice = await ask_on_device(f"draft:{sid}", draft, ["Send", "Delete"], DRAFT_SECONDS, agent=agent,
                                          name=f"Your words for {name}" if name else "Your words",
-                                         extra={"compact": True, "other_label": "Redo"}, review=False,
-                                         limit=DRAFT_CHARS)
+                                         extra=extra, review=False, limit=DRAFT_CHARS, key=key, card_id=draft_id)
+            source_card = draft_id  # Redo answers this draft, even if a different card is now on screen
             if isinstance(choice, Spoken):  # Redo, or words said over the draft: they replace it, nothing is sent
                 draft = str(choice)[:DRAFT_CHARS]
                 continue
@@ -1242,8 +1248,12 @@ def create_watch_app(
             await watcher.say("Sorry, I did not catch that.")
             return
         source, _, sid = key.partition(":")
+        session = watcher.session(source, sid)
+        if session is None:
+            await watcher.say("That chat is unavailable. Nothing sent.")
+            return
         agent = {"claude": "Claude Code", "codex": "Codex", "devin": "Devin"}.get(source, "the agent")
-        sent = await review_draft(sid, text, agent, watcher.names(source).get(sid, ""))
+        sent = await review_draft(sid, text, agent, session.name, key=key)
         if sent:
             await deliver_text(key, sent)
 
@@ -1372,13 +1382,18 @@ def create_watch_app(
     devin_cards: set[str] = set()  # Devin sessions whose question has (or had) a decision card
     background: set[asyncio.Task] = set()  # cards being waited on, kept so they are not collected
 
+    def same_wait(source: str, sid: str, wait: int) -> bool:
+        """Still waiting on the question this card asked, not a newer one from the same session (Sol, Dec 16)."""
+        session = watcher.session(source, sid)
+        return session is not None and session.state == "waiting" and session.wait == wait
+
     async def devin_card(sid: str, name: str, question: str, wait: int) -> None:
         """A Devin session waits on you: Yes / No / Other on the beaver, and your answer goes to Devin's API."""
         try:
             labels, extra = answer_buttons(question)
             text = await ask_on_device(sid, question or "Devin is waiting for your answer.",
                                        labels, DEVIN_ANSWER_SECONDS, agent="Devin", name=name, extra=extra, wait=wait,
-                                       still=lambda: watcher.state_of("devin", sid) == "waiting", key=f"devin:{sid}")
+                                       still=lambda: same_wait("devin", sid, wait), key=f"devin:{sid}")
             if text:
                 await devin_client.send_message(sid, text)
                 await watcher.say(f"Sent to Devin on {name}.")
@@ -1386,7 +1401,17 @@ def create_watch_app(
             log.exception("could not send the answer to Devin")
             await watcher.say("I could not reach Devin. Nothing was sent.", True)
     choices: dict[str, tuple[asyncio.Future, list[str]]] = {}  # card id -> (the answer, its options)
+    stills: dict[str, Callable[[], bool]] = {}  # card id -> is its question still waiting (Sol, Dec 16)
     card_sid: list[str] = [""]  # the session whose decision card is on the beaver now
+
+    def choice_text(card_id: str, text: str) -> bool:
+        # Just like a button, answer this exact card, even if another one came to the front before the hold.
+        future, _ = choices.get(card_id, (None, []))
+        still = stills.get(card_id)
+        if future is None or future.done() or (still is not None and not still()):
+            return False  # answered or ended elsewhere since the hold began: "moved on", never a late reply
+        future.set_result(Spoken(text))
+        return True
 
     async def on_choose(card_id: str, index: int) -> None:
         future, labels = choices.get(card_id, (None, []))
@@ -1439,17 +1464,21 @@ def create_watch_app(
     async def ask_on_device(sid: str, question: str, labels: list[str], seconds: float,
                             agent: str = "Claude Code", name: str = "", still=None, extra: dict | None = None,
                             review: bool = True, limit: int = 300, key: str = "", wait: int | None = None,
-                            again=None) -> str | None:
+                            again=None, card_id: str = "") -> str | None:
         """A decision card on the beaver: the question and its options as buttons. Your touch, or your spoken words,
         is the answer; None when nobody answered in time. `key`: the chat's row on the board ("claude:<id>"), for an
         agent's own question: the beaver's Later puts the card aside until that row is tapped (Dec 5 review).
         `again(answer)`: new labels when that answer acts and the card stays open (the control center's sound tile),
         refreshed in place under the same id so the screen never leaves it; None ends the card with that answer."""
-        card_id = secrets.token_hex(6)
+        card_id = card_id or secrets.token_hex(6)
         future = asyncio.get_running_loop().create_future()
         answers[sid], choices[card_id] = future, (future, labels)
+        if still is not None:
+            stills[card_id] = still
         name = name or watcher.names("claude").get(sid, "a chat")
-        card = {"type": "choice", "id": card_id, "agent": agent, "title": ascii_text(name)[:60],
+        # Dec 16: a row reply has no source card. Send its whole board title after "Your words for ".
+        title_limit = len("Your words for ") + BOARD_TITLE_CHARS if extra and extra.get("compact") else 60
+        card = {"type": "choice", "id": card_id, "agent": agent, "title": ascii_text(name)[:title_limit],
                 "question": ascii_text(question)[:limit], "options": [ascii_text(l)[:40] for l in labels[:6]],  # six: the control center
                 "other": True, **({"key": key} if key else {}), **(extra or {})}  # "other": hold to speak, your own words
         if wait is not None and suggester is not None:
@@ -1471,14 +1500,19 @@ def create_watch_app(
                     result = await asyncio.wait_for(asyncio.shield(future), min(2.0, remaining))
                     if review and isinstance(result, Spoken):
                         # Spoken words are never sent blind (Dec 2): you see them, then Send, Redo or Delete.
-                        sent = await review_draft(sid, result, agent, name)
+                        sent = await review_draft(sid, result, agent, name, key=key, source_card=card_id)
+                        if sent and still is not None and not still():
+                            # The question ended while its draft was up (answered on the Mac or on Devin's site).
+                            await watcher.say("That question moved on. Nothing sent.")
+                            return None
                         if sent != "":
                             return sent
                         # Deleted: only the words go. The question is back on the screen (the draft's card closed
                         # onto it) and waits for a touch or new words, for the time it has left.
                         future = loop.create_future()
                         answers[sid], choices[card_id] = future, (future, labels)
-                        card_sid[0] = sid
+                        if device.current_choice_id() == card_id:  # a newer card may be on top of it (Sol, Dec 16)
+                            card_sid[0] = sid
                         continue
                     fresh = await again(result) if again is not None and isinstance(result, str) else None
                     if fresh is not None:  # Sahar, Dec 15: the card stays, with its new labels, for the next touch
@@ -1504,6 +1538,7 @@ def create_watch_app(
             return None
         finally:
             choices.pop(card_id, None)
+            stills.pop(card_id, None)
             if card_sid[0] == sid:
                 card_sid[0] = ""
             if answers.get(sid) is future:

@@ -44,6 +44,12 @@ if [[ "${1:-}" == "e2e-v1" ]]; then exec "$PY" "$ROOT/e2e/v1_check.py"; fi
 if [[ "${1:-}" == "e2e-food" ]]; then exec "$PY" "$ROOT/e2e/food_options_check.py"; fi
 if [[ "${1:-}" == "e2e-dash" ]]; then exec "$PY" "$ROOT/e2e/devindash_check.py"; fi
 if [[ "${1:-}" == "e2e-tasks" ]]; then exec "$PY" "$ROOT/e2e/tasks_check.py"; fi
+# The helper that pastes a reply into its Claude Code chat in Cursor (scripts/ax_send.swift) is built here when it is
+# missing or older than its source (Dec 15: a checkout without it fell back to an AppleScript that could not paste).
+AX="$ROOT/scripts/ax_send"
+if [[ "$(uname)" == "Darwin" && ( ! -x "$AX" || "$ROOT/scripts/ax_send.swift" -nt "$AX" ) ]] && command -v swiftc >/dev/null; then
+  swiftc -O -o "$AX" "$ROOT/scripts/ax_send.swift" 2>/dev/null || echo "Could not build scripts/ax_send: replies are copied for you to paste."
+fi
 # Away mode keeps the Mac awake while the service runs, on power only (caffeinate -s): a laptop on battery sleeps as usual.
 if grep -q '^BEAVER_KEEP_AWAKE=power' "$ROOT/backend/.env" 2>/dev/null; then exec /usr/bin/caffeinate -s "$PY" watch_serve.py "$@"; fi
 exec "$PY" watch_serve.py "$@"

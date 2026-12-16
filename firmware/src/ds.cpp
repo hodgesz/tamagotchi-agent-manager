@@ -1,5 +1,6 @@
 #include "ds.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "fonts_inter.h"
@@ -43,119 +44,151 @@ int ds::width(Type type, const String& text) {
   return g().textWidth(text);
 }
 
-void ds::text(Type type, uint32_t color, const String& text, int x, int y, int maxWidth, textdatum_t datum, uint32_t bg) {
-  if (text.isEmpty()) return;
-  font(type);
-  g().setTextColor(color, bg);  // blend against the known background: no pixel read back, much faster
-  g().setTextDatum(datum);
-  String line = text;
-  if (maxWidth > 0 && g().textWidth(line) > maxWidth) {
-    while (line.length() > 1 && g().textWidth(line + "...") > maxWidth) line.remove(line.length() - 1);
-    line.trim();
-    line += "...";
+namespace {
+// A nested run (or the mic cup) must leave its parent's clip intact.
+struct Clip {
+  int32_t x, y, w, h;
+  Clip() { g().getClipRect(&x, &y, &w, &h); }
+  ~Clip() { g().setClipRect(x, y, w, h); }
+  bool within(int left, int top, int width, int height) {
+    const int l = std::max<int>(x, left), t = std::max<int>(y, top);
+    const int r = std::min<int>(x + w, left + width), b = std::min<int>(y + h, top + height);
+    if (r <= l || b <= t) return false;
+    g().setClipRect(l, t, r - l, b - t);
+    return true;
   }
-  g().drawString(line, x, y);
+};
+
+size_t nextChar(const String& s, size_t i) {
+  while (++i < s.length() && (s[i] & 0xc0) == 0x80) {}
+  return i;
+}
+
+// Dec 16: the first overflow rests from its first frame. Only one label moves at once.
+struct Slide {
+  String text;
+  int room = 0;
+  uint32_t elapsed = 0;
+};
+Slide slide;
+int active = 0, runs = 0;
+bool paused = false;
+
+// Dec 16: a paused marquee (including during Order) used to allocate a prefix for every character.
+// Borrow a fitting label directly. The scratch line lasts only until the next fit.
+const String& fit(ds::Type type, const String& text, int room) {
+  ds::font(type);
+  if (g().textWidth(text) <= room) return text;
+  static String run;
+  run.remove(0);
+  const int left = room - g().textWidth("...");
+  if (left < 0) return run;
+  const size_t end = g().textLength(text.c_str(), left + 1);
+  size_t word = end;
+  while (word && text[word] != ' ') --word;
+  const size_t count = word ? word : end;
+  run.reserve(count + 3);
+  for (size_t i = 0; i < count; ++i) run += text[i];
+  run.trim();
+  run += "...";
+  return run;
+}
+}  // namespace
+
+int ds::baseline(Type type, int cy) {
+  constexpr int offsets[] = {9, 8, 6, 6, 6, 5, 5, 4};
+  return cy + offsets[static_cast<int>(type)];
+}
+
+void ds::line(Type type, uint32_t color, const String& value, int x, int cy, int room, textdatum_t datum, uint32_t bg) {
+  text(type, color, value, x, baseline(type, cy), room, datum, bg);
+}
+
+void ds::text(Type type, uint32_t color, const String& text, int x, int y, int maxWidth, textdatum_t datum, uint32_t bg) {
+  if (text.isEmpty() || maxWidth <= 0) return;
+  const int left = x - ((datum & top_center) ? maxWidth / 2 : (datum & top_right) ? maxWidth : 0);
+  Clip clip;
+  if (!clip.within(left, 0, maxWidth, kH)) return;
+  const String& run = fit(type, text, maxWidth);
+  g().setTextColor(color, bg);
+  g().setTextDatum(datum);
+  g().drawString(run, x, y);
+}
+
+void ds::motion(uint32_t now, bool pause) {
+  static uint32_t last = now;
+  if (!paused && !pause && !still) slide.elapsed += now - last;
+  if (active >= runs) active = 0;
+  if (!runs && !paused) slide = {};
+  runs = 0;
+  paused = pause;
+  last = now;
 }
 
 bool ds::marquee(Type type, uint32_t color, const String& text, int x, int y, int maxWidth, textdatum_t datum,
                  uint32_t bg, uint32_t now) {
-  if (text.isEmpty()) return false;
-  font(type);
-  const int over = g().textWidth(text) - maxWidth;
-  if (over <= 0) {
-    ds::text(type, color, text, x, y, 0, datum, bg);
-    return false;
+  if (text.isEmpty() || maxWidth <= 0) return false;
+  const int over = width(type, text) - maxWidth;
+  const bool mine = over > 0 && runs++ == active;
+  if (mine && (slide.text != text || slide.room != maxWidth)) slide = {text, maxWidth, 0};
+  const uint32_t travel = over > 0 ? (over * 60u) : 0;  // 2.5 px per 150 ms
+  if (mine && !paused && !still && slide.elapsed >= 2500 + travel) {
+    ++active;
+    slide = {};
   }
-  // Wait 1.5 s at the start, slide at 30 px/s, wait 1 s at the end, jump back (a chat name read in one pass).
-  constexpr uint32_t kStartMs = 1500, kEndMs = 1000, kPxPerS = 30;
-  const uint32_t slideMs = static_cast<uint32_t>(over) * 1000 / kPxPerS;
-  const uint32_t t = now % (kStartMs + slideMs + kEndMs);
-  const int shift = still || t < kStartMs ? 0 : t < kStartMs + slideMs ? static_cast<int>((t - kStartMs) * kPxPerS / 1000) : over;
+  if (!mine || still || paused || slide.elapsed < 1500) {
+    ds::text(type, color, text, x, y, maxWidth, datum, bg);
+    return mine && !paused && !still;
+  }
+  Clip clip;
+  if (!clip.within(x, 0, maxWidth, kH)) return false;
+  const int shift = std::min<int>(over, (slide.elapsed - 1500) / 60);
   g().setTextColor(color, bg);
   g().setTextDatum(datum);
-  g().setClipRect(x, y - 24, maxWidth, 48);  // left-aligned datums only: x is the left edge of the box
   g().drawString(text, x - shift, y);
-  g().clearClipRect();
   return true;
 }
 
-bool ds::lastCut = false;
 bool ds::still = false;
 
-int ds::paragraph(Type type, uint32_t color, const String& text, int x, int y, int width, int maxLines, int lineHeight,
-                   uint32_t bg) {
-  lastCut = false;  // set when any of the text is not on the screen (an ending "...", a word wider than a line)
+ds::Line ds::nextLine(Type type, const String& text, int width, size_t start) {
   font(type);
-  g().setTextColor(color, bg);
-  g().setTextDatum(top_left);
-  String line;
-  int count = 0;
-  size_t start = 0;
-  const String all = text + " ";
-  while (start < all.length() && count < maxLines) {
-    const int space = all.indexOf(' ', start);
-    const String word = all.substring(start, space < 0 ? all.length() : space);
-    start = space < 0 ? all.length() : space + 1;
-    if (word.isEmpty()) continue;
-    const String joined = line.isEmpty() ? word : line + " " + word;
-    if (g().textWidth(joined) <= width || line.isEmpty()) {
-      if (line.isEmpty() && g().textWidth(word) > width) lastCut = true;  // one word wider than the line: clipped
-      line = joined;
-      continue;
-    }
-    if (count == maxLines - 1) {  // the last line: cut what does not fit
-      lastCut = true;
-      ds::text(type, color, line + " " + word + "...", x, y + count * lineHeight, width, top_left, bg);
-      return count + 1;
-    }
-    g().drawString(line, x, y + count * lineHeight);
-    ++count;
-    line = word;
+  // textLength stops at >=. Use the same inclusive width as the renderer.
+  const size_t fit = g().textLength(text.c_str() + start, width + 1);
+  const size_t limit = fit ? start + fit : nextChar(text, start);
+  size_t end = start, space = start;
+  while (end < limit && text[end] != '\n') {
+    if (text[end] == ' ') space = end;
+    ++end;
   }
-  if (!line.isEmpty() && count < maxLines) {
-    if (g().textWidth(line) > width) lastCut = true;
-    ds::text(type, color, line, x, y + count * lineHeight, width, top_left, bg);
-    ++count;
-  } else if (!line.isEmpty()) {
-    lastCut = true;  // words left over after the last line
-  }
-  return count;
+  if (end < text.length() && text[end] != '\n' && text[end] != ' ' && space > start) end = space;
+  return {start, end};
 }
 
-std::vector<String> ds::wrap(Type type, const String& text, int width) {
-  font(type);
-  std::vector<String> lines;
-  String line;
+std::vector<ds::Line> ds::wrap(Type type, const String& text, int width, bool balance, size_t limit) {
+  std::vector<Line> lines;
+  if (width <= 0) return lines;
   size_t start = 0;
-  const String all = text + " ";
-  while (start < all.length()) {  // the same word wrap as paragraph(), without its line limit
-    const int space = all.indexOf(' ', start);
-    const String word = all.substring(start, space < 0 ? all.length() : space);
-    start = space < 0 ? all.length() : space + 1;
-    if (word.isEmpty()) continue;
-    const String joined = line.isEmpty() ? word : line + " " + word;
-    if (g().textWidth(joined) <= width) {
-      line = joined;
-      continue;
-    }
-    if (!line.isEmpty()) lines.push_back(line);
-    line = word;
-    if (g().textWidth(word) <= width) continue;
-    // One word wider than a line (a path, a URL): split it across lines, so the pages show all of it before Yes
-    // (Codex, Dec 4: it ended in "..." and Yes still came).
-    String piece;
-    for (size_t k = 0; k < word.length(); ++k) {
-      const String next = piece + word[k];
-      if (!piece.isEmpty() && g().textWidth(next) > width) {
-        lines.push_back(piece);
-        piece = String(word[k]);
-      } else {
-        piece = next;
+  while (start < text.length() && lines.size() < limit) {
+    lines.push_back(nextLine(type, text, width, start));
+    start = lines.back().next(text);
+  }
+  if (balance && start == text.length() && lines.size() == 2 && text.indexOf('\n') < 0) {
+    int best = width + 1;
+    for (int at = text.indexOf(' '); at > 0; at = text.indexOf(' ', at + 1)) {
+      const String a = text.substring(0, at), b = text.substring(at + 1);
+      const int aw = g().textWidth(a), bw = g().textWidth(b);
+      if (aw > width || bw > width) continue;
+      // Keep an article with its noun, and a complete short sentence on its own line.
+      const int score = abs(aw - bw) + (a.endsWith(" the") || a.endsWith(" a") ? 64 : 0)
+                        - (strchr(".?!", text[at - 1]) ? width : 0);
+      if (score < best) {
+        lines[0].end = at;
+        lines[1].start = at + 1;
+        best = score;
       }
     }
-    line = piece;
   }
-  if (!line.isEmpty()) lines.push_back(line);
   return lines;
 }
 
@@ -164,46 +197,107 @@ void ds::chevron(int x, int y, bool down, uint32_t color) {
   else g().fillTriangle(x, y + 6, x + 10, y + 6, x + 5, y, color);
 }
 
-void ds::group(int x, int y, int w, int h, uint32_t color) { g().fillRoundRect(x, y, w, h, 12, color); }
+void ds::group(int x, int y, int w, int h, uint32_t color) { g().fillRoundRect(x, y, w, h, 16, color); }
 
 void ds::separator(int x, int y, int w) { g().drawFastHLine(x, y, w, kSep); }
 
-void ds::button(const ui::Box& b, const String& label, uint32_t fill, uint32_t color, Type type) {
-  g().fillRoundRect(b.x, b.y, b.width, b.height, 12, fill);
-  if (width(type, label) <= b.width - 16 || b.height < 40) {
-    text(type, color, label, b.x + b.width / 2, b.y + b.height / 2, b.width - 16, middle_center, fill);
-    return;
+void ds::mic(int axis, int cy, bool hero, uint32_t color, uint32_t bg) {
+  const int x = axis - (hero ? 20 : 10), y = cy - (hero ? 20 : 10);
+  const int cup = y + (hero ? 18 : 9);
+  {  // Dec 16: clip only the cup, so both shoulders get the same two pixels of daylight.
+    Clip clip;
+    if (clip.within(x, cup, hero ? 41 : 21, hero ? 14 : 7)) {
+      g().fillCircle(axis, cup, hero ? 13 : 6, color);
+      g().fillCircle(axis, cup, hero ? 10 : 4, bg);
+    }
   }
-  // An agent's own option ("Esvaziar o arquivo") is often longer than the button: two lines of smaller type, so it
-  // can be read whole before it is touched (Dec 3 user test), centered as one block.
-  font(Type::Subhead);
-  String first, rest;
-  int from = 0;
-  while (from < (int)label.length()) {
-    int space = label.indexOf(' ', from);
-    if (space < 0) space = label.length();
-    const String candidate = first.isEmpty() ? label.substring(0, space) : first + label.substring(from - 1, space);
-    if (!first.isEmpty() && g().textWidth(candidate) > b.width - 12) break;
-    first = candidate;
-    from = space + 1;
+  if (hero) {
+    g().fillRoundRect(x + 15, y + 3, 11, 21, 5, color);
+    g().fillRect(x + 19, y + 30, 3, 7, color);
+    g().fillRoundRect(x + 12, y + 35, 17, 3, 1, color);
+  } else {
+    g().fillRoundRect(x + 8, y + 2, 5, 10, 2, color);
+    g().fillRect(x + 9, y + 15, 3, 4, color);
+    g().fillRoundRect(x + 6, y + 18, 9, 2, 1, color);
   }
-  rest = from < (int)label.length() ? label.substring(from) : String("");
-  if (rest.isEmpty()) {
-    text(Type::Subhead, color, first, b.x + b.width / 2, b.y + b.height / 2, b.width - 12, middle_center, fill);
-    return;
-  }
-  text(Type::Subhead, color, first, b.x + b.width / 2, b.y + b.height / 2 - 9, b.width - 12, middle_center, fill);
-  text(Type::Subhead, color, rest, b.x + b.width / 2, b.y + b.height / 2 + 9, b.width - 12, middle_center, fill);
 }
 
-void ds::spinner(int cx, int cy, int r, uint32_t frame, uint32_t color) {
+void ds::pair(Type type, const String& label, int cx, int cy, int room, uint32_t color, uint32_t bg, bool plus) {
+  const String& run = fit(type, label, room - 20);
+  const int left = cx - (20 + width(type, run)) / 2;
+  if (plus) {
+    g().fillRect(left, cy - 1, 13, 3, color);
+    g().fillRect(left + 5, cy - 6, 3, 13, color);
+  } else mic(left + 6, cy, false, color, bg);
+  line(type, color, run, left + 20, cy, room - 20, baseline_left, bg);
+}
+
+namespace {
+bool labelButton(const ui::Box& b, const String& label, uint32_t fill, uint32_t color, ds::Type type) {
+  const int cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+  const bool two = b.height >= 40 && ds::width(type, label) > b.width - 12;
+  const int r = b.height > 52 ? 16 : two ? 12 : b.height / 2;
+  g().fillRoundRect(b.x, b.y, b.width, b.height, r, fill);
+  if (!two) {
+    ds::line(type, color, label, cx, cy, b.width - 12, baseline_center, fill);
+    return false;
+  }
+  type = ds::Type::Subhead;
+  // The cart's instructions stay the same across many frames while waiting for the total.
+  static String last, first, second;
+  static int room = 0;
+  static bool overflow = false;
+  if (room != b.width - 12 || last != label) {
+    last = label;
+    room = b.width - 12;
+    const auto lines = ds::wrap(type, label, room, true, 2);
+    overflow = !lines.empty() && lines.back().next(label) < label.length();
+    first = lines.empty() ? String() : lines[0].get(label);
+    second = lines.size() == 2 ? lines[1].get(label) : String();
+  }
+  if (overflow) {
+    return ds::marquee(type, color, label, b.x + 6, ds::baseline(type, cy), b.width - 12, baseline_left, fill, millis());
+  }
+  ds::line(type, color, first, cx, second.isEmpty() ? cy : cy - 9, room, baseline_center, fill);
+  if (!second.isEmpty()) ds::line(type, color, second, cx, cy + 9, room, baseline_center, fill);
+  return false;
+}
+}  // namespace
+
+void ds::button(const ui::Box& b, const String& label, uint32_t fill, uint32_t color, Type type) {
+  labelButton(b, label, fill, color, type);
+}
+
+bool ds::control(const ui::Box& b, Control style, const String& label, bool down, bool disabled, bool microphone, Type type) {
+  if (!b.width) return false;
+  const bool primary = style == Control::Primary, quiet = style == Control::Quiet;
+  const bool tint = style == Control::Voice || style == Control::Yes;
+  const int cy = b.y + b.height / 2;
+  if (primary) type = Type::Title;
+  if (quiet || style == Control::Utility) type = Type::Subhead;
+  disabled |= style == Control::Unavailable;
+  uint32_t fill = primary ? kWater : quiet ? kBg : tint ? kVoice : kFill;
+  uint32_t ink = primary ? kDeep : style == Control::Destructive ? kRed : tint ? kWater : kLabel;
+  if (down) fill = primary ? kWaterDown : quiet ? kGroup : kSep;
+  if (down && microphone) fill = primary ? kWaterDown : kWater, ink = kDeep;
+  if (disabled) fill = quiet ? kBg : kGroup, ink = kLabel3;
+  if (microphone) {
+    g().fillRoundRect(b.x, b.y, b.width, b.height, b.height / 2, fill);
+    pair(type, label, b.x + b.width / 2, cy, b.width - 12, ink, fill);
+    return false;
+  }
+  if (style == Control::Utility) return labelButton({b.x + 4, cy - 16, b.width - 16, 32}, label, fill, ink, type);
+  return labelButton(b, label, fill, ink, type);
+}
+
+void ds::spinner(int cx, int cy, int r, uint32_t frame, uint32_t color, uint32_t bg) {
   const int head = frame % 8;
   for (int k = 0; k < 8; ++k) {
     const float angle = k * 3.14159265f / 4.0f;
     const int behind = (head - k + 8) % 8;
     const uint32_t alpha = behind == 0 ? 255 : behind == 1 ? 170 : behind == 2 ? 110 : 60;
     g().fillCircle(cx + static_cast<int>(std::round(std::sin(angle) * r)), cy - static_cast<int>(std::round(std::cos(angle) * r)),
-                   std::max(1, r / 4), mix(color, kBg, alpha));
+                   std::max(1, r / 4), mix(color, bg, alpha));
   }
 }
 
@@ -297,29 +391,59 @@ void ds::icon(Icon icon, int x, int y, int s, uint32_t c, uint32_t bg) {
       g().drawWideLine(X(6), Y(6), X(18), Y(18), w * 1.4f, c);
       g().drawWideLine(X(6), Y(18), X(18), Y(6), w * 1.4f, c);
       break;
-    case Icon::Mic:  // a microphone: every button that leads to dictation carries it (Dec 4)
-      g().fillRoundRect(X(8.5f), Y(2), static_cast<int>(7 * u), static_cast<int>(12.5f * u), static_cast<int>(3.5f * u), c);
-      g().fillArc(X(12), Y(10.5f), static_cast<int>(7.5f * u), static_cast<int>(5.8f * u), 0, 180, c);
-      g().fillRect(X(11.1f), Y(17.5f), std::max(2, static_cast<int>(1.8f * u)), static_cast<int>(3.5f * u), c);
-      g().fillRoundRect(X(7.5f), Y(20.5f), static_cast<int>(9 * u), std::max(2, static_cast<int>(1.8f * u)), 1, c);
-      break;
   }
 }
 
 void ds::bar(int x, int y, int w, int h, int pct, uint32_t color) {
-  g().fillRoundRect(x, y, w, h, h / 2, kFill);
-  const int fill = w * std::max(0, std::min(pct, 100)) / 100;
-  if (fill > 0) g().fillRoundRect(x, y, std::max(fill, h), h, h / 2, color);
+  g().fillRoundRect(x, y, w, h, h / 2, kSep);
+  const int fill = w * std::clamp(pct, 0, 100) / 100;
+  if (fill >= h) g().fillRoundRect(x, y, fill, h, h / 2, color);
+  else if (pct > 0) g().fillRect(x, y, std::max(1, fill), h, color);
 }
 
-void ds::pageDots(int count, int current, int y) {
+void ds::pageDots(int count, int current, int y, bool face, int center) {
   if (count < 2) return;
-  constexpr int kGap = 11;
-  const int left = kW / 2 - (count - 1) * kGap / 2;
-  for (int i = 0; i < count; ++i) g().fillCircle(left + i * kGap, y, 3, i == current ? kLabel : kLabel3);
+  const int gap = face ? 11 : 8;  // Dec 16: keep the lock scene's original spacing and radii.
+  const int left = center - (count - 1) * gap / 2;
+  for (int i = 0; i < count; ++i)
+    g().fillCircle(left + i * gap, y, face || i == current ? 3 : 2, i == current ? kLabel : kLabel3);
 }
 
-void ds::grabber() { g().fillRoundRect(kW / 2 - 18, 4, 36, 5, 2, kLabel3); }
+void ds::grabber() { g().fillRoundRect(144, 4, 32, 4, 2, kLabel3); }
+
+void ds::status(ui::RowState state, int cx, int cy, uint32_t frame, int size, uint32_t bg) {
+  const int r = size / 2;
+  switch (state) {
+    case ui::RowState::Working: {
+      const int start = (frame % 8) * 45;
+      g().fillArc(cx, cy, r - 1, r - 3, start, start + 270, kWater);
+      break;
+    }
+    case ui::RowState::Waiting:
+      g().fillRoundRect(cx - 1, cy - r + 1, 3, size - 7, 1, kOrange);
+      g().fillCircle(cx, cy + r - 2, 1, kOrange);
+      break;
+    case ui::RowState::Finished: icon(Icon::Check, cx - r, cy - r, size, kGreen, bg); break;
+    case ui::RowState::Error: icon(Icon::Cross, cx - r, cy - r, size, kRed, bg); break;
+  }
+}
+
+bool ds::reveal(Type type, uint32_t ink, const String& value, int x, int cy, int room, uint32_t bg, int lines, int step) {
+  if (room <= 0 || value.isEmpty()) return false;
+  size_t start = 0;
+  while (lines-- > 1) {
+    const Line run = nextLine(type, value, room, start);
+    line(type, ink, run.get(value), x, cy, room, baseline_left, bg);
+    cy += step;
+    start = run.next(value);
+    if (start >= value.length()) return false;
+  }
+  if (!start && value.indexOf('\n') < 0)
+    return marquee(type, ink, value, x, baseline(type, cy), room, baseline_left, bg, millis());
+  String tail = value.substring(start);
+  tail.replace("\n", " ");
+  return marquee(type, ink, tail, x, baseline(type, cy), room, baseline_left, bg, millis());
+}
 
 bool ds::logo(const char* name, int x, int y, int size, uint32_t bg) {
   const uint32_t* argb = !strcmp(name, "claude") ? kLogo_claude : !strcmp(name, "codex") ? kLogo_codex
@@ -335,8 +459,14 @@ bool ds::logo(const char* name, int x, int y, int size, uint32_t bg) {
   return true;
 }
 
-uint32_t ds::agentColor(const String& agent) {
-  if (agent.startsWith("Codex") || agent.startsWith("codex")) return 0x7D7AFF;
-  if (agent.startsWith("Devin") || agent.startsWith("devin")) return 0x2EC4B6;
-  return 0xD97757;  // Claude Code
+uint32_t ds::usageTone(ui::Tone tone, bool stale) {
+  if (stale) return ds::kLabel3;
+  switch (tone) {
+    case ui::Tone::Good:  return ds::kGreen;
+    case ui::Tone::Ahead: return ds::kOrange;
+    case ui::Tone::Over:  return ds::kRed;
+    case ui::Tone::Dim:   return ds::kLabel2;
+    case ui::Tone::Normal: break;
+  }
+  return ds::kLabel;
 }

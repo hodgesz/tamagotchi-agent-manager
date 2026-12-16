@@ -641,6 +641,7 @@ void StreamingSocket::socketEvent(WStype_t type, uint8_t* payload, size_t length
       authOut = "";
       if (active == this) {
         active = nullptr;
+        net::pttTargets = false;  // the next service says again whether it takes targeted holds
         Serial.println("[bb] WebSocket disconnected");
         disconnectPending = true;
       }
@@ -706,6 +707,7 @@ bool StreamingSocket::poll() {
 
 void useConnection(StreamingSocket& socket) {
   active = &socket;
+  net::pttTargets = false;  // this socket's own board says again whether its service takes targeted holds
   socketWaitAt.reset();
   stopLooking();
   if (active == &lan) {
@@ -979,6 +981,16 @@ bool net::sendSuggestion(const char* key, uint32_t wait) {
   doc["key"] = key;
   doc["wait"] = wait;  // the lab supplies the stored reply only if this wait is still current
   return sendJson("send_suggestion", doc);
+}
+
+bool net::pttTargets = false;
+
+bool net::startTurn(uint32_t turn, const char* origin, const String& card) {
+  JsonDocument doc;
+  doc["turn"] = turn;
+  if (origin && pttTargets) doc["origin"] = origin;
+  if (!card.isEmpty() && pttTargets) doc["card_id"] = card;
+  return sendJson("ptt_start", doc);
 }
 
 bool net::sendTurn(const char* type, uint32_t turn) {

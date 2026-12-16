@@ -12,33 +12,19 @@
 namespace idle {
 namespace {
 using namespace ui::kit;
+using ds::Type;
+bool sliding = false;
 
 constexpr int kWidth = 320;
-constexpr int kHeight = 240;
-// Colors from the approved mockups (the lab page's lcd palette).
 constexpr uint32_t kNightScreen = 0x061013;
 constexpr uint32_t kClock = 0xC9BFA6;
-constexpr uint32_t kWork = 0x6CBAD3;    // busy minutes in the hourly bars
-constexpr uint32_t kTrack = 0x24363A;   // meter tracks and the stubs of hours still to come
-constexpr uint32_t kAxis = 0x2C3B3E;
 constexpr uint32_t kWater = 0x1F5868;
 constexpr uint32_t kWaterHigh = 0x3F8AA0;
 constexpr uint32_t kRipple = 0x3A8199;
 constexpr uint32_t kDashed = 0x4A5D60;
-constexpr uint32_t kGood = 0x66E68C;
-constexpr uint32_t kWarn = 0xFFBA52;
-constexpr uint32_t kOver = 0xFF7D7D;
-constexpr uint32_t kIconInk = 0x0E1A1D;
-
 constexpr ui::Box kBigBeaver = ui::kBeaver;  // 96x72 at (8, 8)
-constexpr ui::Box kSmallBeaver{8, 8, 48, 36};
 constexpr ui::Box kDamBeaver{96, 91, 96, 72};  // feet on the water line
 constexpr ui::Box kNightBeaver{128, 172, 64, 48};
-constexpr int kBesideBig = 116;   // text beside the 96x72 beaver
-constexpr int kBesideSmall = 66;  // text beside the 48x36 beaver
-using ui::kDotsRight, ui::kDotsGap, ui::kDotsY, ui::kDotRadius;  // the same dots as the main board
-constexpr int kLimitsTop = 56, kQueueTop = 58, kQueueStep = 42;
-
 // ---- Decoding ----
 
 template <size_t N>
@@ -109,6 +95,7 @@ void decodeLimits(JsonObjectConst in, Limits& out) {
     if (out.count == out.groups.size()) break;
     LimitGroup& next = out.groups[out.count];
     copyText(next.logo, group["logo"]);
+    next.stale = group["stale"] == true;
     for (JsonVariantConst row : group["rows"].as<JsonArrayConst>()) {
       if (next.count == next.rows.size()) break;
       LimitRow& item = next.rows[next.count++];
@@ -176,50 +163,6 @@ void line(const char* text, int x, int y, int width) {
   if (*text) fittedLine(String(text), x, y, width);
 }
 
-// Up to three wrapped lines from y, `step` pixels apart, in the current pen; returns how many were drawn.
-int lines(const char* text, int x, int y, int width, int maxLines, int step) {
-  if (!*text) return 0;
-  String out[3];
-  const int count = wrap(String(text), width, out, std::min(maxLines, 3));
-  for (int i = 0; i < count; ++i) canvas().drawString(out[i], x, y + i * step);
-  return count;
-}
-
-int dotsLeft(const Board& idle) { return kDotsRight - idle.count * kDotsGap - kDotRadius; }
-
-// Page dots, top right: the main board first, then one per view in the swipe order; the one on screen filled.
-void dots(const Board& idle, View view) {
-  M5Canvas& g = canvas();
-  for (int i = 0; i <= idle.count; ++i) {
-    const int x = kDotsRight - (idle.count - i) * kDotsGap;
-    if (i > 0 && idle.order[i - 1] == view) g.fillCircle(x, kDotsY, kDotRadius, kInk);
-    else g.drawCircle(x, kDotsY, kDotRadius, kDim);
-  }
-}
-
-// The big bold line beside the big beaver (busy time, "Hungry?"): 18 pt, 12 pt when that is too wide, then cut.
-void bigLine(const char* text, int baseline, const Board& idle) {
-  const int width = dotsLeft(idle) - 6 - kBesideBig;
-  pen(&lgfx::fonts::FreeSansBold18pt7b, kInk, baseline_left);
-  if (canvas().textWidth(text) > width) canvas().setFont(&lgfx::fonts::FreeSansBold12pt7b);
-  line(text, kBesideBig, baseline, width);
-}
-
-// Small beaver, title and sub: the header of Limits and Queue.
-void smallHeader(const Board& idle, const char* title, const char* sub, uint32_t frame) {
-  beaver(kSmallBeaver, Mood::Idle, false, frame);
-  pen(&lgfx::fonts::FreeSansBold9pt7b, kInk, baseline_left);
-  line(title, kBesideSmall, 25, dotsLeft(idle) - 6 - kBesideSmall);
-  pen(&lgfx::fonts::efontJA_12, kDim);
-  line(sub, kBesideSmall, 31, kWidth - 8 - kBesideSmall);
-}
-
-// Font2 has no bold: two strikes a pixel apart, like the mockups' bold numbers.
-void boldString(const String& text, int x, int y) {
-  canvas().drawString(text, x, y);
-  canvas().drawString(text, x + 1, y);
-}
-
 uint32_t mix(uint32_t from, uint32_t to, int num, int den) {
   uint32_t out = 0;
   for (int shift = 0; shift <= 16; shift += 8) {
@@ -246,7 +189,7 @@ String hourLabel(int hour) {
 // Busy minutes per hour as bars on one axis: past hours solid, this hour hollow, hours to come as flat stubs.
 void hourBars(const Today& today) {
   M5Canvas& g = canvas();
-  constexpr int kLeft = 12, kSpan = 296, kGap = 4, kAxisY = 161, kTall = 64, kStub = 3;
+  constexpr int kLeft = 12, kSpan = 296, kGap = 4, kAxisY = 160, kTall = 64, kStub = 3;
   const int slots = today.slots;
   const auto left = [slots](int i) { return kLeft + i * (kSpan + kGap) / slots; };
   const int shown = std::min<int>(today.hourCount, slots);
@@ -255,134 +198,51 @@ void hourBars(const Today& today) {
     const int height = (today.hours[i] * kTall + 30) / 60;
     if (i == shown - 1) {
       const int top = kAxisY - std::max(height, 4);
-      g.fillRoundRect(x, top, width, kAxisY - top + 3, 2, kWork);
-      g.fillRect(x + 2, top + 2, width - 4, kAxisY - top + 1, kScreen);
+      g.fillRoundRect(x, top, width, kAxisY - top + 3, 2, ds::kWater);
+      g.fillRect(x + 2, top + 2, width - 4, kAxisY - top + 1, ds::kBg);
     } else if (height > 0) {
-      g.fillRoundRect(x, kAxisY - height, width, height + 3, 2, kWork);  // rounded top; the feet go under the axis
+      g.fillRoundRect(x, kAxisY - height, width, height + 3, 2, ds::kWater);  // rounded top; the feet go under the axis
     }
   }
-  g.fillRect(kLeft, kAxisY, kSpan, 4, kScreen);
-  g.drawFastHLine(kLeft, kAxisY, kSpan, kAxis);
-  for (int i = shown; i < slots; ++i) g.fillRect(left(i), kAxisY - kStub, left(i + 1) - kGap - left(i), kStub, kTrack);
-  pen(&lgfx::fonts::efontJA_12, kDim);
-  for (int i = 0; i < slots; i += 2) g.drawString(hourLabel(today.start + i), left(i), 165);
+  g.fillRect(kLeft, kAxisY, kSpan, 4, ds::kBg);
+  g.drawFastHLine(kLeft, kAxisY, kSpan, ds::kSep);
+  for (int i = shown; i < slots; ++i) g.fillRect(left(i), kAxisY - kStub, left(i + 1) - kGap - left(i), kStub, ds::kFill);
+  for (int i = 0; i < slots; i += 2)
+    ds::line(Type::Footnote, ds::kLabel2, hourLabel(today.start + i), left(i), 169, 32);
 }
 
-void todayView(const Board& idle, const ui::Board& board, uint32_t frame) {
+void todayView(const Board& idle, const ui::Board& board, uint32_t frame, uint32_t now) {
   const Today& today = idle.today;
   beaver(kBigBeaver, Mood::Idle, false, frame);
-  bigLine(today.busy, 40, idle);
-  pen(&lgfx::fonts::Font2, kDim);
-  if (today.busy[0]) canvas().drawString("of agent work today", kBesideBig + 1, 48);
-  line(today.peak, kBesideBig + 1, 64, kWidth - 8 - kBesideBig - 1);
+  ds::line(Type::LargeTitle, ds::kLabel, today.busy, 116, 22, 192);
+  if (today.busy[0]) ds::line(Type::Body, ds::kLabel2, "of agent work today", 116, 48, 192);
+  sliding |= ds::reveal(Type::Subhead, ds::kLabel2, today.peak, 116, 70, 192);
   hourBars(today);
-  pen(&lgfx::fonts::Font2, kInk);
-  line(today.line, 12, 181, kWidth - 24);
-  if (board.usageCount) usageBar(board);
-}
-
-// ---- Limits ----
-
-void meter(int x, int y, int width, uint8_t pct, uint32_t color) {
-  M5Canvas& g = canvas();
-  g.fillRoundRect(x, y, width, 7, 3, kTrack);
-  const int fill = width * std::min<int>(pct, 100) / 100;
-  if (fill > 0) g.fillRoundRect(x, y, std::max(fill, 3), 7, fill >= 6 ? 3 : 1, color);
-}
-
-void limitsView(const Board& idle, uint32_t frame) {
-  const Limits& limits = idle.limits;
-  smallHeader(idle, limits.title, limits.sub, frame);
-  // The mockup's spacing (32 px with a note, 24 without, 8 between agents), tighter when that runs off the screen.
-  int needed = 0;
-  for (int g = 0; g < limits.count; ++g) {
-    for (int r = 0; r < limits.groups[g].count; ++r) needed += limits.groups[g].rows[r].note[0] ? 32 : 24;
-    needed += 8;
-  }
-  const bool tight = kLimitsTop + needed > kHeight + 4;
-  const int noteStep = tight ? 27 : 32, plainStep = tight ? 20 : 24, groupGap = tight ? 4 : 8;
-  int y = kLimitsTop;
-  for (int gi = 0; gi < limits.count && y + 16 <= kHeight; ++gi) {
-    const LimitGroup& group = limits.groups[gi];
-    logo(group.logo, 9, y - 1);
-    for (int ri = 0; ri < group.count && y + 16 <= kHeight; ++ri) {
-      const LimitRow& row = group.rows[ri];
-      const uint32_t color = toneColor(row.tone);
-      pen(&lgfx::fonts::Font2, kInk);
-      line(row.label, 38, y, 62);
-      meter(104, y + 5, 150, row.pct, color);
-      pen(&lgfx::fonts::Font2, color);
-      boldString(String(row.pct) + "%", 262, y);
-      int step = plainStep;
-      if (row.note[0] && y + 26 <= kHeight) {
-        pen(&lgfx::fonts::efontJA_12, kDim);
-        line(row.note, 104, y + 13, kWidth - 8 - 104);
-        step = noteStep;
-      }
-      y += step;
-    }
-    y += groupGap;
-  }
-}
-
-// ---- Queue ----
-
-// The mockup's row icons: a red cross (CI failed), an amber "!" (needs you), a green check (ready), the working
-// spinner (CI running), a dim ring (waiting on someone else).
-void queueIcon(Icon icon, int cx, int cy, uint32_t frame) {
-  M5Canvas& g = canvas();
-  switch (icon) {
-    case Icon::Fail:
-      g.fillCircle(cx, cy, 7, kOver);
-      g.drawWideLine(cx - 3, cy - 3, cx + 3, cy + 3, 1.2f, kIconInk);
-      g.drawWideLine(cx - 3, cy + 3, cx + 3, cy - 3, 1.2f, kIconInk);
-      break;
-    case Icon::You:
-      g.fillCircle(cx, cy, 7, kWarn);
-      g.fillRect(cx - 1, cy - 4, 2, 5, kIconInk);
-      g.fillRect(cx - 1, cy + 2, 2, 2, kIconInk);
-      break;
-    case Icon::Ready:
-      g.fillCircle(cx, cy, 7, kGood);
-      g.drawWideLine(cx - 4, cy, cx - 1, cy + 3, 1.2f, kIconInk);
-      g.drawWideLine(cx - 1, cy + 3, cx + 4, cy - 3, 1.2f, kIconInk);
-      break;
-    case Icon::Run:
-      statusIcon(ui::RowState::Working, cx, cy, frame);
-      break;
-    case Icon::Wait:
-      g.drawCircle(cx, cy, 6, kDim);
-      break;
-  }
+  sliding |= ds::reveal(Type::Subhead, ds::kLabel, today.line, 12, 190, 296);
+  usageBar(board, now);
 }
 
 void queueView(const Board& idle, uint32_t now, uint32_t frame) {
-  const Queue& queue = idle.queue;
-  smallHeader(idle, queue.title, queue.sub, frame);
-  M5Canvas& g = canvas();
-  if (!queue.count && queue.empty[0]) {
-    pen(&lgfx::fonts::Font2, kDim, top_center);
-    String out[2];
-    const int count = wrap(String(queue.empty), kWidth - 40, out, 2);
-    const int top = 121 - count * 17 / 2;
-    for (int i = 0; i < count; ++i) g.drawString(out[i], kWidth / 2, top + i * 17);
+  const auto& q = idle.queue;
+  beaver({8, 4, 48, 36}, Mood::Idle, false, frame);
+  ds::line(Type::Title, ds::kLabel, q.title, 66, 12, 242);
+  sliding |= ds::reveal(Type::Caption, ds::kLabel2, q.sub, 66, 32, 242);
+  if (!q.count) sliding |= ds::reveal(Type::Body, ds::kLabel2, q.empty, 12, 104, 296, ds::kBg, 3);
+  else ds::group(8, 44, 304, 48 * q.count);
+  for (int i = 0; i < q.count; ++i) {
+    const auto& row = q.rows[i];
+    const int y = 44 + 48 * i;
+    if (i) ds::separator(42, y, 258);
+    if (row.icon == Icon::Wait) canvas().drawCircle(24, y + 24, 6, ds::kLabel2);
+    else ds::status(row.icon == Icon::Fail ? ui::RowState::Error : row.icon == Icon::You ? ui::RowState::Waiting :
+                    row.icon == Icon::Ready ? ui::RowState::Finished : ui::RowState::Working, 24, y + 24, frame);
+    const String age = ago(row.age + (now - idle.receivedAt) / 1000);
+    const int w = ds::width(Type::Caption, age);
+    ds::line(Type::Caption, ds::kLabel2, age, 300, y + 14, w, baseline_right, ds::kGroup);
+    sliding |= ds::reveal(Type::Headline, ds::kLabel, row.title, 42, y + 14, 250 - w, ds::kGroup);
+    sliding |= ds::reveal(Type::Caption, ds::kLabel2, row.where, 42, y + 34, 258, ds::kGroup);
   }
-  const uint32_t extra = (now - idle.receivedAt) / 1000;
-  for (int i = 0; i < queue.count; ++i) {
-    const QueueRow& row = queue.rows[i];
-    const int y = kQueueTop + i * kQueueStep;
-    queueIcon(row.icon, 17, y + 11, frame);
-    pen(&lgfx::fonts::efontJA_12, kDim, top_right);
-    const String age = ago(row.age + extra);
-    g.drawString(age, kWidth - 12, y + 2);
-    const int titleRight = kWidth - 12 - g.textWidth(age) - 8;
-    pen(&lgfx::fonts::efontJA_16, kInk);
-    line(row.title, 32, y, titleRight - 32);
-    pen(&lgfx::fonts::efontJA_12, kDim);
-    line(row.where, 32, y + 18, kWidth - 12 - 32);
-  }
-  pen(&lgfx::fonts::efontJA_12, kDim);
-  line(queue.footer, 12, 214, kWidth - 24);
+  sliding |= ds::reveal(Type::Caption, ds::kLabel2, q.footer, 12, 208, 296);
 }
 
 // ---- The dam ----
@@ -414,10 +274,8 @@ void dashedBox(int x, int y, int width, int height) {
 void damView(const Board& idle, uint32_t frame) {
   const Dam& dam = idle.dam;
   M5Canvas& g = canvas();
-  pen(&lgfx::fonts::FreeSansBold9pt7b, kInk, baseline_left);
-  line(dam.title, 12, 26, dotsLeft(idle) - 6 - 12);
-  pen(&lgfx::fonts::efontJA_12, kDim);
-  line(dam.sub, 12, 32, kWidth - 24);
+  ds::line(Type::Button, ds::kLabel, dam.title, 12, 16, 296);
+  sliding |= ds::reveal(Type::Caption, ds::kLabel2, dam.sub, 12, 38, 296);
 
   // The river: lighter at the surface, then deep water, with a few slow ripples.
   constexpr int kSurface = 150, kDepth = 56, kShallow = 20;
@@ -440,74 +298,15 @@ void damView(const Board& idle, uint32_t frame) {
   }
   beaver(kDamBeaver, logs ? Mood::Ordered : Mood::Idle, false, frame, false);
 
+  // Dec 16: back the footer with the screen color, keeping the waterline and log pile in place.
+  g.fillRect(0, 192, 320, 48, ds::kBg);
   if (logs) {
-    statusIcon(ui::RowState::Finished, 17, 220, frame);
-    pen(&lgfx::fonts::Font2, kInk);
-    line(dam.ticker, 28, 212, kWidth - 8 - 28);
+    ds::status(ui::RowState::Finished, 20, 202, frame, 16, ds::kBg);
+    sliding |= ds::reveal(Type::Caption, ds::kLabel, dam.ticker, 36, 202, 272, ds::kBg, 2, 16);
   } else {
-    // An empty riverbank: the lab's "empty" line, and a recent mention under it when there is one.
-    pen(&lgfx::fonts::efontJA_12, kDim);
-    line(dam.empty, 12, dam.ticker[0] ? 210 : 216, kWidth - 24);
-    pen(&lgfx::fonts::efontJA_12, kInk);
-    line(dam.ticker, 12, 225, kWidth - 24);
+    sliding |= ds::reveal(Type::Caption, ds::kLabel2, dam.empty, 12, 202, 296);
+    sliding |= ds::reveal(Type::Caption, ds::kLabel, dam.ticker, 12, 218, 296);
   }
-}
-
-// ---- Hungry ----
-
-// A pixel burrito in 3 px cells: a tan wrap, closed on the left, the open end striped with its filling.
-void burrito(int x, int y) {
-  constexpr int k = 3;
-  constexpr uint32_t kWrap = 0xE8C58C, kShade = 0xC4955A, kLight = 0xF6E0B6;
-  const auto cell = [x, y](int cx, int cy, int w, int h, uint32_t color) {
-    canvas().fillRect(x + cx * k, y + cy * k, w * k, h * k, color);
-  };
-  cell(2, 0, 15, 1, kWrap);
-  cell(1, 1, 17, 8, kWrap);
-  cell(0, 2, 1, 6, kWrap);
-  cell(3, 1, 12, 1, kLight);
-  cell(1, 8, 17, 1, kShade);
-  cell(2, 9, 15, 1, kShade);
-  cell(0, 6, 1, 2, kShade);
-  cell(6, 2, 1, 4, kShade);   // folds of the wrap
-  cell(12, 4, 1, 4, kShade);
-  cell(17, 0, 1, 10, kShade);  // the rim of the open end
-  cell(18, 1, 1, 8, 0x6CC24A);  // lettuce
-  cell(19, 1, 1, 8, 0xE2533C);  // tomato
-  cell(20, 2, 1, 6, 0xF2C744);  // cheese
-  cell(21, 3, 1, 4, 0x6B3A22);  // beans
-}
-
-// A small microphone: capsule, cradle, stem and base, centred on cx - 0.5.
-void mic(int cx, int cy, uint32_t color) {
-  M5Canvas& g = canvas();
-  g.fillRoundRect(cx - 3, cy - 11, 6, 10, 3, color);
-  g.fillRect(cx - 6, cy - 5, 2, 5, color);
-  g.fillRect(cx + 4, cy - 5, 2, 5, color);
-  g.fillRect(cx - 5, cy, 10, 2, color);
-  g.fillRect(cx - 1, cy + 2, 2, 3, color);
-  g.fillRect(cx - 4, cy + 5, 8, 2, color);
-}
-
-void hungryView(const Board& idle, uint32_t frame) {
-  const Hungry& hungry = idle.hungry;
-  beaver(kBigBeaver, Mood::Idle, true, frame / 3);  // chomping
-  bigLine(hungry.title, 40, idle);
-  burrito(kBesideBig + 2, 49);
-  pen(&lgfx::fonts::Font2, kInk);
-  lines(hungry.line, 12, 88, kWidth - 24, 2, 16);
-  if (hungry.hint[0]) {
-    M5Canvas& g = canvas();
-    constexpr int x = 12, y = 126, w = kWidth - 24, h = 34;
-    g.drawRoundRect(x, y, w, h, 8, kTooth);
-    g.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 7, kTooth);
-    mic(30, y + h / 2 + 3, kTooth);
-    pen(&lgfx::fonts::Font2, kInk, middle_left);
-    line(hungry.hint, 44, y + h / 2, x + w - 10 - 44);
-  }
-  pen(&lgfx::fonts::efontJA_12, kDim);
-  lines(hungry.last, 12, 172, kWidth - 24, 2, 14);
-  line(hungry.note, 12, 214, kWidth - 24);
 }
 
 // ---- Night ----
@@ -515,8 +314,8 @@ void hungryView(const Board& idle, uint32_t frame) {
 void nightView(const Board& idle, uint32_t now, uint32_t frame) {
   M5Canvas& g = canvas();
   g.fillSprite(kNightScreen);
-  if (idle.clock >= 0) {
-    const uint32_t seconds = clockNow(idle, now);
+  const int32_t seconds = idle.clock.at(now);
+  if (seconds >= 0) {
     const int hour = seconds / 3600, minute = seconds / 60 % 60;
     char time[8];
     snprintf(time, sizeof time, "%d:%02d", hour % 12 == 0 ? 12 : hour % 12, minute);
@@ -551,10 +350,13 @@ int Board::indexOf(View view) const {
   return -1;
 }
 
-void decode(JsonVariantConst in, Board& out) {
+void decode(JsonVariantConst in, Board& out, uint32_t now) {
   static_assert(std::is_trivially_copyable<Board>::value, "reset by copy, never a large temporary on the stack");
   static const Board kEmpty{};
+  const Clock last = out.clock;
   out = kEmpty;
+  out.receivedAt = now;
+  out.clock = last;
   const JsonObjectConst idle = in.as<JsonObjectConst>();
   if (idle.isNull()) return;
   out.active = idle["active"] == true;
@@ -594,147 +396,130 @@ void decode(JsonVariantConst in, Board& out) {
   }
   View home;
   out.home = viewNamed(idle["home"], home) && out.inOrder(home) ? home : out.order[0];
-  out.clock = number(idle["clock"], -1, -1, 86399);
+  if (idle["clock"].is<uint32_t>() && idle["clock"].as<uint32_t>() < 86400)
+    out.clock = {idle["clock"].as<int32_t>(), now};
   out.nightIn = number(idle["night_in"], -1, -1, INT32_MAX);
-}
-
-uint32_t clockNow(const Board& idle, uint32_t now) {
-  if (idle.clock < 0) return 0;
-  return (static_cast<uint32_t>(idle.clock) + (now - idle.receivedAt) / 1000) % 86400;
-}
-
-
-// ---- Limits and Food in the approved design (ds.h). The other views (Today, Queue, Dam, Night) are not in v1.
-uint32_t limitTone(ui::Tone tone) {
-  switch (tone) {
-    case ui::Tone::Good:  return ds::kGreen;
-    case ui::Tone::Ahead: return ds::kOrange;
-    case ui::Tone::Over:  return ds::kRed;
-    case ui::Tone::Dim:   return ds::kLabel2;
-    case ui::Tone::Normal: break;
-  }
-  return ds::kLabel;
 }
 
 int limitsFirst = 0;
 bool limitsMore = false;
 
-void limitsViewV1(const Board& idle) {
-  // Every agent's limits on one screen (Claude has three windows, Codex two): a title, then per agent a group with
-  // one 30 px row per window: name and when it resets, the percent, a thin bar. Dec 2: it was cut off.
-  ds::text(ds::Type::Title, ds::kLabel, idle.limits.title[0] ? idle.limits.title : "Usage", ds::kMargin, 8);
-  constexpr int kRow = 30, kPad = 5, kGap = 6, kBottom = 224;
-  int y = 34;
+namespace {
+String amount(const LimitRow& row) {
+  return row.value[0] ? String(row.value) : String(row.pct) + "%";
+}
+
+// Dec 16: match the board by agent. A dim tone alone can also mean there is no weekly pace.
+bool staleReading(const LimitGroup& group, const ui::Board& board) {
+  for (int i = 0; i < board.usageCount; ++i)
+    if (board.usage[i].logo == group.logo && board.usage[i].stale) return true;
+  return group.stale;
+}
+
+void limitsView(const Limits& limits, const ui::Board& board) {
+  ds::line(Type::Button, ds::kLabel, limits.title[0] ? limits.title : "Usage", 12, 18, 268);
+  limitsFirst = std::clamp(limitsFirst, 0, std::max(0, limits.count - 1));
   limitsMore = false;
-  if (!idle.limits.count) {  // no reading yet: say so, never a zero bar (missing data is not zero use)
-    ds::paragraph(ds::Type::Body, ds::kLabel2, idle.limits.sub[0] ? idle.limits.sub : "No usage readings yet.",
-                  ds::kMargin, y + 6, ds::kW - 2 * ds::kMargin, 3, 20);
+  if (!limits.count) {
+    sliding |= ds::reveal(Type::Body, ds::kLabel2, limits.sub[0] ? limits.sub : "No usage readings yet.",
+                          12, 66, 296, ds::kBg, 3);
     return;
   }
-  // Whole agents only, from limitsFirst: one that does not fit waits for a swipe up, with an arrow saying so.
-  limitsFirst = std::max(0, std::min<int>(limitsFirst, idle.limits.count - 1));
-  if (limitsFirst > 0) ds::chevron(ds::kW - 26, 16, false, ds::kLabel2);
-  for (int gi = limitsFirst; gi < idle.limits.count; ++gi) {
-    const LimitGroup& group = idle.limits.groups[gi];
-    if (!group.count) continue;
-    const int rows = group.count;
-    if (y + rows * kRow + 2 * kPad > kBottom) {
+  if (limitsFirst) ds::chevron(293, 15, false, ds::kLabel2);
+  int y = 36;
+  for (int gi = limitsFirst; gi < limits.count; ++gi) {
+    const auto& group = limits.groups[gi];
+    const int h = group.count * 32 + 8;
+    if (y + h > 220) {
       limitsMore = true;
-      ds::chevron(ds::kW - 26, 228, true, ds::kLabel2);
+      ds::chevron(293, 227, true, ds::kLabel2);
       break;
     }
-    ds::group(8, y, ds::kW - 16, rows * kRow + 2 * kPad);
-    ds::logo(group.logo, 16, y + kPad + 5, 16, ds::kGroup);
-    for (int i = 0; i < rows; ++i) {
-      const LimitRow& row = group.rows[i];
-      const int ry = y + kPad + i * kRow;
-      const uint32_t color = limitTone(row.tone);
-      ds::text(ds::Type::Subhead, ds::kLabel, row.label, 42, ry + 3, 0, top_left, ds::kGroup);
-      const int labelEnd = 42 + ds::width(ds::Type::Subhead, row.label) + 8;
-      const int right = row.value[0] ? ds::width(ds::Type::Subhead, row.value) + 26 : 64;  // room for "$12.40" or "100%"
-      ds::text(ds::Type::Footnote, ds::kLabel2, row.note, labelEnd, ry + 5, ds::kW - right - labelEnd, top_left, ds::kGroup);
-      if (row.value[0]) {  // an amount, no limit to measure it against: no bar
-        ds::text(ds::Type::Subhead, color, row.value, ds::kW - 18, ry + 3, 0, top_right, ds::kGroup);
-      } else {
-        ds::text(ds::Type::Subhead, color, String(row.pct) + "%", ds::kW - 18, ry + 3, 0, top_right, ds::kGroup);
-        ds::bar(42, ry + 21, ds::kW - 60, 4, row.pct, color);
-      }
-      if (i + 1 < rows) ds::separator(42, ry + kRow - 1, ds::kW - 50);
+    ds::group(8, y, 304, h);
+    ds::logo(group.logo, 16, y + 8, 22, ds::kGroup);
+    int labelW = 0, valueW = 0;
+    for (int i = 0; i < group.count; ++i) {
+      labelW = std::max(labelW, ds::width(Type::Subhead, group.rows[i].label));
+      valueW = std::max(valueW, ds::width(Type::Subhead, amount(group.rows[i])));
     }
-    y += rows * kRow + 2 * kPad + kGap;
+    const bool stale = staleReading(group, board);
+    const int noteX = 46 + labelW + 8;
+    for (int i = 0; i < group.count; ++i) {
+      const auto& row = group.rows[i];
+      const int r = y + 4 + 32 * i;
+      const uint32_t ink = ds::usageTone(row.tone, stale);
+      ds::line(Type::Subhead, ds::kLabel, row.label, 46, r + 10, labelW, baseline_left, ds::kGroup);
+      const String note = stale ? String("Stale   ") + row.note : String(row.note);
+      sliding |= ds::reveal(Type::Caption, stale ? ds::kOrange : ds::kLabel2, note, noteX, r + 10,
+                            300 - valueW - 8 - noteX, ds::kGroup);
+      ds::line(Type::Subhead, ink, amount(row), 300, r + 10, valueW, baseline_right, ds::kGroup);
+      if (!row.value[0]) ds::bar(46, r + 22, 254, 4, row.pct, ink);
+    }
+    y += h + 8;
   }
 }
 
-bool sliding = false;  // a long last order is sliding on the food page: frames come faster (idle::animating)
-
-bool animating() { return sliding; }
-
-void hungryViewV1(const Board& idle, uint32_t frame, uint32_t now) {
-  ds::text(ds::Type::LargeTitle, ds::kLabel, idle.hungry.title[0] ? idle.hungry.title : "DevinDash", ds::kMargin, 10);
-  if (idle.hungry.stale) {
+void hungryView(const Hungry& h, uint32_t frame, bool refreshDown) {
+  ds::line(Type::Button, ds::kLabel, h.title[0] ? h.title : "DevinDash", 12, 24, 184);
+  if (h.stale) {
     const auto& b = kFoodRefresh;
-    canvas().fillRoundRect(b.x, b.y, b.width, b.height, b.height / 2, ds::kFill);
-    ds::text(ds::Type::Headline, ds::kLabel, "Refresh", b.x + b.width / 2, b.y + b.height / 2, 0, middle_center, ds::kFill);
-  } else {
-    ui::kit::beaver(ui::Box{204, 6, 96, 72}, Mood::Idle, false, frame);
-  }
-  ds::paragraph(ds::Type::Body, ds::kLabel2, idle.hungry.hint[0] ? idle.hungry.hint : "Tap to load your past orders.",
-                ds::kMargin, 44, 184, 2, 20);
-  if (idle.hungry.orderCount > 0) {
-    // The real past orders, newest first, one row each: restaurant and when, then every item (a long one slides).
-    const int rows = idle.hungry.orderCount, top = 92, rowH = 42;
-    ds::group(8, top, ds::kW - 16, rows * rowH + 6);
-    for (int i = 0; i < rows; ++i) {
-      const PastOrder& o = idle.hungry.orders[i];
-      const int y = top + 5 + i * rowH;
-      const int whenW = o.when[0] ? ds::width(ds::Type::Caption, o.when) + 8 : 0;
-      ds::text(ds::Type::Headline, ds::kLabel, o.restaurant, 20, y, ds::kW - 40 - whenW, top_left, ds::kGroup);
-      if (o.when[0]) ds::text(ds::Type::Caption, ds::kLabel2, o.when, ds::kW - 20, y + 2, 0, top_right, ds::kGroup);
-      sliding |= ds::marquee(ds::Type::Caption, ds::kLabel2, o.items, 20, y + 20, ds::kW - 40, top_left, ds::kGroup, now);
-      if (i + 1 < rows) ds::separator(20, y + rowH - 4, ds::kW - 40);
+    ds::button({b.x + 4, b.y + 6, b.width - 8, 32}, "Refresh", refreshDown ? ds::kSep : ds::kFill,
+               ds::kLabel, Type::Subhead);
+  } else beaver({208, 8, 96, 72}, Mood::Idle, false, frame);
+  const String hint = h.hint[0] ? h.hint : "Tap to load your past orders.";
+  const bool empty = !h.orderCount && !h.last[0];
+  sliding |= ds::reveal(Type::Body, ds::kLabel2, hint, 12, 54, 184, ds::kBg, empty ? 5 : 2);
+  if (h.orderCount) {
+    ds::group(8, 88, 304, 44 * h.orderCount);
+    for (int i = 0; i < h.orderCount; ++i) {
+      const PastOrder& o = h.orders[i];
+      const int y = 88 + i * 44;
+      const int w = ds::width(Type::Caption, o.when);
+      if (i) ds::separator(20, y, 280);
+      sliding |= ds::reveal(Type::Headline, ds::kLabel, o.restaurant, 20, y + 12, 272 - w, ds::kGroup);
+      ds::line(Type::Caption, ds::kLabel2, o.when, 300, y + 12, w, baseline_right, ds::kGroup);
+      sliding |= ds::reveal(Type::Caption, ds::kLabel2, o.items, 20, y + 31, 280, ds::kGroup);
     }
-    return;  // no note under the list: the rows take the room
+    return;
   }
-  // The last order: "Last time: <items> - <store>" from the lab, shown as a card.
-  String last = idle.hungry.last, item = last, store;
-  if (last.startsWith("Last time: ")) item = last.substring(11);
-  const int dash = item.lastIndexOf(" - ");
-  if (dash > 0) {
-    store = item.substring(dash + 3);
-    item = item.substring(0, dash);
+  if (!empty) {
+    String item = h.last, store;
+    if (item.startsWith("Last time: ")) item.remove(0, 11);
+    const int dash = item.lastIndexOf(" - ");
+    if (dash > 0) {
+      store = item.substring(dash + 3);
+      item.remove(dash);
+    }
+    ds::group(12, 92, 296, 84);
+    const int labelW = ds::width(Type::Caption, "Last order");
+    if (ds::width(Type::Subhead, store) + labelW + 8 <= 272)
+      ds::line(Type::Caption, ds::kLabel2, "Last order", 296, 110, labelW, baseline_right, ds::kGroup);
+    sliding |= ds::reveal(Type::Subhead, ds::kLabel2, store, 24, 110, 272, ds::kGroup);
+    sliding |= ds::reveal(Type::Body, ds::kLabel, item, 24, 134, 272, ds::kGroup, 2);
   }
-  if (item.length()) {
-    item.setCharAt(0, toupper(item[0]));
-    ds::group(8, 102, ds::kW - 16, 68);
-    ds::text(ds::Type::Footnote, ds::kLabel2, "LAST ORDER", 20, 110, 0, top_left, ds::kGroup);
-    // A long dish slides like a long chat name, so the whole order can be read (Dec 4).
-    sliding = ds::marquee(ds::Type::Headline, ds::kLabel, item, 20, 126, ds::kW - 40, top_left, ds::kGroup, now);
-    ds::text(ds::Type::Caption, ds::kLabel2, store, 20, 148, ds::kW - 40, top_left, ds::kGroup);
-  }
-  if (idle.hungry.note[0]) ds::paragraph(ds::Type::Caption, ds::kLabel3, idle.hungry.note, ds::kMargin, 184, ds::kW - 24, 2, 16);
+  sliding |= ds::reveal(Type::Caption, ds::kLabel2, h.note, 12, 194, 296, ds::kBg, 2, 16);
 }
+}  // namespace
 
-bool draw(View view, const Board& idle, const ui::Board& board, uint32_t now) {
+bool draw(View view, const Board& idle, const ui::Board& board, uint32_t now, bool refreshDown) {
   if (!ready()) return false;
   const uint32_t frame = now / kFrameMs;
   sliding = false;
   if (view == View::Night) {
     nightView(idle, now, frame);
   } else {
-    const bool v1 = view == View::Limits || view == View::Hungry;  // the approved design
-    canvas().fillSprite(v1 ? ds::kBg : kScreen);
+    canvas().fillSprite(ds::kBg);
     switch (view) {
-      case View::Today:  todayView(idle, board, frame); break;
-      case View::Limits: limitsViewV1(idle); break;
+      case View::Today:  todayView(idle, board, frame, now); break;
+      case View::Limits: limitsView(idle.limits, board); break;
       case View::Queue:  queueView(idle, now, frame); break;
       case View::Dam:    damView(idle, frame); break;
-      case View::Hungry: hungryViewV1(idle, frame, now); break;
+      case View::Hungry: hungryView(idle.hungry, frame, refreshDown); break;
       case View::Night:  break;
     }
-    if (v1) ds::pageDots(idle.count + 1, idle.indexOf(view) + 1, 230);  // the board is page 0
-    else dots(idle, view);
+    ds::pageDots(idle.count + 1, idle.indexOf(view) + 1, 230);  // the board is page 0
   }
-  present();
+  present(sliding);
   return true;
 }
 }  // namespace idle

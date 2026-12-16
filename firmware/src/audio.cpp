@@ -28,6 +28,15 @@ std::atomic<size_t> sent{0};
 std::atomic<bool> stoppingMic{true};
 std::atomic<bool> captureFailed{false};
 bool micRunning = false;
+// Dec 16: only the consumer reads these samples, before the mic can reuse the block.
+int peak = -1, level = -1;
+uint32_t levelAt = 0;
+
+void measure(const int16_t* block) {
+  int32_t sum = 0;
+  for (size_t i = 0; i < kBlockSamples; i += 8) sum += abs(static_cast<int32_t>(block[i]));
+  peak = std::max<int>(peak, sum / (kBlockSamples / 8));
+}
 
 TaskHandle_t speakerTask = nullptr;
 std::atomic<audio::Playback> output{audio::Playback::Idle};
@@ -62,6 +71,7 @@ void stopMic() {
   stoppingMic.store(true);
   M5.Mic.end();
   micRunning = false;
+  peak = level = -1;
 }
 
 bool sendFrames(audio::FrameSink send, bool flush) {
@@ -71,6 +81,9 @@ bool sendFrames(audio::FrameSink send, bool flush) {
     const size_t blocks = std::min({kFrameBlocks, end - first, kRingBlocks - first % kRingBlocks});
     const auto* pcm = reinterpret_cast<const uint8_t*>(micBlock(first));
     if (!send(pcm, blocks * kBlockSamples * sizeof(int16_t))) return false;
+    if (micRunning) {
+      for (size_t i = 0; i < blocks; ++i) measure(micBlock(first + i));
+    }
     first += blocks;
     sent.store(first);  // Only now can the capture task reuse these samples.
   }
@@ -371,6 +384,8 @@ void audio::begin() {
 bool audio::startRecording() {
   stopPlayback();
   if (!micRing || micRunning) return false;
+  peak = level = -1;
+  levelAt = millis();
   captured.store(0);
   capturedOrDropped.store(0);
   sent.store(0);
@@ -385,6 +400,17 @@ bool audio::startRecording() {
 
 bool audio::recording() {
   return micRunning;
+}
+
+int audio::recordedLevel(uint32_t now) {
+  if (!micRunning) return -1;
+  if (now - levelAt >= 150) {
+    levelAt = now;
+    const int sample = std::clamp(peak - 128, 0, 4096 - 128) * 100 / (4096 - 128);
+    level = peak < 0 ? -1 : std::max(sample, level * 3 / 4);
+    peak = -1;
+  }
+  return level;
 }
 
 uint8_t audio::recordedPercent() {

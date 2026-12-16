@@ -51,7 +51,8 @@
     "transcript": {
       "type": {"const": "transcript"},
       "turn": {"type": ["integer"]},
-      "text": {"type": ["string"]}
+      "text": {"type": ["string"]},
+      "rejected": {"type": ["boolean"], "optional": true, "description": "The selected destination was unavailable."}
     }
   },
   "client_to_server": {
@@ -61,7 +62,10 @@
     },
     "ptt_start": {
       "type": {"const": "ptt_start"},
-      "turn": {"type": ["integer"]}
+      "turn": {"type": ["integer"]},
+      "origin": {"type": ["string"], "enum": ["row", "card", "task"], "optional": true,
+                 "description": "A targeted hold. Row and task consume the preceding row_target or task_agent."},
+      "card_id": {"type": ["string"], "optional": true, "description": "The choice presented when a card hold began."}
     },
     "ptt_end": {
       "type": {"const": "ptt_end"},

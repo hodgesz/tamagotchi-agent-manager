@@ -206,6 +206,13 @@ bool runCommand(const String& command, Settings& settings) {
     if (console::tap) console::tap(args[1].toInt(), args[2].toInt());
     Serial.printf("[bb] tap %ld %ld\n", args[1].toInt(), args[2].toInt());
     return false;
+  } else if (args.size() == 4 && args[0] == "hold") {
+    const long x = args[1].toInt(), y = args[2].toInt(), ms = args[3].toInt();
+    if (console::hold && ui::kTalk.contains(x, y) && ms > 0) {
+      console::hold(x, y, ms);
+      Serial.printf("[bb] hold %ld %ld %ld\n", x, y, ms);
+    }
+    return false;
   } else if (args.size() == 2 && args[0] == "still") {
     ds::still = args[1] == "on";  // sliding lines rest at their start while screenshots are taken
     Serial.printf("[bb] still %s\n", ds::still ? "on" : "off");
@@ -285,7 +292,7 @@ bool runCommand(const String& command, Settings& settings) {
     Serial.println("[bb] commands: wifi add, wifi remove, wifi forget, wifi list, wifi scan, wifi clear, "
                    "backend, secret, remote <host>|off, show, reboot, help"
 #ifdef BEAVER_DEV_CONSOLE
-                   ", tap, still, shot, demo, mood, chomp, fed, fedburst, dam, lunch, bag, suggest"
+                   ", tap, hold, still, shot, demo, mood, chomp, fed, fedburst, dam, lunch, bag, suggest"
 #endif
     );
     return false;
@@ -318,6 +325,7 @@ void console::load(Settings& settings) {
 
 #ifdef BEAVER_DEV_CONSOLE
 void (*console::tap)(int x, int y) = nullptr;
+void (*console::hold)(int x, int y, uint32_t ms) = nullptr;
 #endif
 
 bool console::poll(Settings& settings) {

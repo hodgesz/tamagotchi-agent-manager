@@ -29,6 +29,7 @@ namespace ui {
 constexpr uint32_t kConfirmMs = 1500;
 
 struct Cart {
+  uint32_t revision = 0;
   int32_t itemCount = 0;
   String store;
   std::array<String, 4> items;
@@ -42,6 +43,8 @@ struct Cart {
   // How the checked cart comes (Dec 9): "pickup" or "delivery", empty when the lab named none. Pickup names its place
   // (the store's street); delivery names its saved address label in `address`.
   String fulfillment, pickupFrom;
+  uint32_t orderedAt = 0;  // Dec 16: local time of this Ordered event, independent of the confirmation window
+  int32_t orderedClock = -1;
 };
 
 // A checked reorder that names its method and the place that method needs: the only cart that shows Order (Dec 9).
@@ -198,19 +201,20 @@ struct Countdown {
 };
 // Where row i was painted on the main board. A touch there opens its panel.
 Box rowBox(int i);
-constexpr int kSuggestionTapX = 264;  // the marked end of a row opens its panel even with a question put aside
+Box suggestionEnd(const Box& row);  // Dec 16: the right end of this row, including paired chats
 constexpr int8_t kSuggestion = 7;  // separate from the six options, Other (count) and the four panel buttons
-constexpr Box kPanelSuggestion{12, 88, 296, 44};
-// The panel of one row: who, the full name, where, its state and what it needs, with its buttons. `done`: a finished
-// or errored row, the only kind with Hide (it takes the row off the list; "Clear" read like deleting the chat, Dec 5).
+constexpr Box kVoiceField{12, 48, 296, 108};
+struct Conversation {
+  String agent, title;
+  bool reserveLater = false, large = false;
+};
+Conversation conversation(const BoardRow& row);
+enum class VoicePhase { Ready, Listening, Writing };
+bool drawVoice(const Conversation& header, VoicePhase phase, uint32_t now, bool review, bool replacing = false,
+               bool example = false, bool live = false);
+void feedback(const String& message, bool live = false);
+// Working rows omit Hide. The other utilities share the same row.
 Box panelButton(int i, bool hideable);  // 0 = Hold to reply, 1 = Open on Mac, 2 = Hide (empty when !hideable), 3 = Close
-// The one talk button: every button that leads to dictation (Other, Reply, Redo, a chat's Hold to reply) looks and
-// acts the same: a microphone and what holding it does. Hold it to talk; a quick tap opens the talk screen (Dec 4).
-// `logo` ("claude", "codex", "devin"): the New task screen's agent buttons, the agent's logo first and the mic last.
-void talkButton(const Box& box, const String& label, bool pressed, bool dim, const char* logo = nullptr);
-// The one talk screen, after a quick tap on a talk button: hold anywhere and speak, `where` says where the words go,
-// and `example` (the New task screen) one short thing you could say, under it.
-bool drawTalk(const String& where, const String& example = String());
 // New task (Dec 5 design). The main screen's header button never records: a tap, or a
 // hold, opens the New task screen. That screen: one talk button per agent the lab lists (hold: record a task for it; a quick tap: the talk
 // screen) and Close. `pressed`: the agent button under the finger (-1: none).
@@ -223,14 +227,14 @@ String taskAgentName(const String& agent);
 // The New task confirmation is the lab's task card ("task:" ids): Start counts down, Cancel acts at once.
 inline bool taskCard(const String& id) { return id.startsWith("task:"); }
 bool drawRowPanel(const BoardRow& row, const String& suggestion, uint32_t receivedAt, int8_t pressed, uint32_t now,
-                  const Countdown* timer = nullptr);
+                  const Countdown& timer, Box& suggestionBox, const Conversation* writing = nullptr);
 // The cart's undo timer (Order or Cancel touched), drawn on the cart screen; nullptr when none runs.
 void setCartCountdown(const Countdown* timer);
-// The relay's time to Order after the total was heard ran out, or nearly (main.cpp orderInTime): Order reads "Tap to
-// hear the total again", and a tap there has the total read out again, which gives a fresh time to Order.
-void setOrderLapsed(bool lapsed);
+// Dec 16: the same replay check as touch, including a failed or interrupted reading.
+enum class OrderState { Reading, Replay, Sending, Cancelling };
+void setOrderState(OrderState state);
 
-// Draws a button counting down: its fill drains right to left, with "<label>  4s, tap to undo" on it.
+// Keep the verb beside the ring throughout undo.
 void countdownButton(const Box& box, const String& label, const Countdown& timer, uint32_t now);
 
 constexpr uint32_t kNewCardMs = 1200;  // a new question ignores touches this long, so a tap meant for the last one misses
@@ -238,7 +242,13 @@ constexpr uint32_t kNewCardMs = 1200;  // a new question ignores touches this lo
 // A decision an agent waits on (its question and up to four options), drawn over everything else. You touch an option.
 struct Choice {
   bool active = false;
+  uint32_t revision = 0;
   String id, agent, title, question;
+  Conversation header;
+  String parentId;  // Dec 16: the question this draft actually covered
+  std::array<Box, 7> buttons{};  // wire indices, including Other
+  Box reading{};
+  bool failed = false;
   String key;  // an agent's question: its chat's row on the board ("claude:<id>"), where Later's tap brings it back
   uint32_t wait = 0;  // always the card's own wait, even if the board has moved on
   String suggestion;
@@ -247,12 +257,12 @@ struct Choice {
   uint8_t count = 0;
   int8_t pressed = -1;  // the option under your finger
   int8_t sent = -1;     // the option you chose, until the lab closes the card
-  uint32_t answeringAt = 0;
-  uint32_t shownAt = 0;  // when this card came on screen: touches in its first moment are ignored  // you spoke an answer: "Sending your answer..." instead of buttons, for a few seconds
+  uint32_t answeringAt = 0;  // the existing eight-second wait while writing
+  std::optional<uint32_t> shownAt;  // first frame on screen, independent of the Mac's deadline
   bool other = false;   // the last button is "Other - hold to speak" (your own words, like Claude's Other)
   String otherLabel;    // that button's label ("Other", or "Redo" on a prompt draft)
   bool compact = false; // the text needs the room (a prompt draft): one row of buttons at the bottom
-  bool instant = false; // a touch acts at once, no undo countdown (unused: every button counts down, Dec 2)
+  bool instant = false; // a menu acts at once
   bool dismissable = false;  // the control center: a touch outside the buttons closes it
   bool redo = false;    // Redo / Other counted down: "hold anywhere and say it", a tap goes back to the card
   bool food = false;    // DevinDash's options ("style": "food"): one row per option, its name and its price
@@ -266,8 +276,8 @@ struct Choice {
   String method;          // reorder: the method the touched row goes with; the switch above the rows changes it
   int8_t pendingRow = -1; // reorder: the row touched whose method is unknown: nothing counts until Pickup or Delivery
   Countdown countdown;  // the option you touched, before it is sent
-  uint8_t page = 0;      // a spoken draft longer than the box: which four lines are shown (a tap on the text: the next)
-  bool seenAll = false;  // its last lines have been on screen: only then may Send be touched (Dec 4)
+  uint16_t page = 0;      // a spoken draft longer than the box: which four lines are shown (a tap on the text: the next)
+  bool seenAll = false;  // its last lines have been on screen: only then may a decision approve
   bool refused = false;  // a DevinDash refusal or notice ("style": "refused"): OK or Cancel only
   // A permission request's deadline on the Mac ("left_ms", Dec 4): then its own dialog takes over. When it passes
   // (millis); paging never moves it, and the same card sent again brings what is left then.
@@ -276,7 +286,8 @@ struct Choice {
 
   // The touch guard of a card that just took the screen (Dec 3): its first kNewCardMs ignore touches, and its buttons
   // are drawn dim meanwhile so the wait shows (Dec 4).
-  bool settling(uint32_t now) const { return shownAt && now - shownAt < kNewCardMs && !dismissable && !instant; }
+  uint32_t visibleMs(uint32_t now) const { return shownAt ? now - *shownAt : 0; }
+  bool settling(uint32_t now) const { return visibleMs(now) < kNewCardMs && !dismissable && !instant; }
 };
 // A card option that leaves nothing behind: no undo time. Known by the card, never by the word alone (Codex, Dec 4:
 // an agent's own option named "OK" must keep its 3 s): Delete on your draft, Not now on past orders, OK or Cancel on
@@ -313,21 +324,20 @@ inline bool canLater(const Choice& c) {
 Box laterButton();  // its touch area: the right end of the card's top line, where a small "Later" chip sits
 // The reorder cart's items did not all fit on the screen: Order stays off (Codex, Dec 4).
 extern bool cartCut;
-// The touch area of option i: buttons stacked at the bottom of the screen.
+// Hit the exact slot that was painted for this wire index.
 Box choiceButton(const Choice& choice, int i);
-// A spoken draft's text box, and how many four-line pages its text took when last drawn (1: it all fits).
-// The text of a draft or a question pages four lines at a time (a tap on it: the next page). pageTextBox is where that
-// tap lands on this card, textPages how many pages the last drawn card took (1: it all fits). Send on a draft is
-// always there (Dec 4); Yes on a request shows once its last page was seen, so nothing is approved unread.
+// Dec 16: Send is available on every draft page. A decision must be read through before approval.
 Box pageTextBox(const Choice& c);
 extern int textPages;
-// `board` gives the control center's Limits tile its numbers.
-bool drawNotice(const String& title, const String& body);
+bool suggestionCurrent(const Choice& card, const Board& board);
+Conversation conversation(const Choice& card);
+enum class Notice { Question, Food, Selection };
+bool drawNotice(const Conversation& header, Notice reason);
 // While Devin works on your food: what you asked for, Devin's latest step, the minutes so far, and Cancel (working).
 // `message`: what DevinDash said when it is not working (a question with no buttons, "I lost Devin for a moment"):
 // shown with Close instead of the spinner, so no DevinDash screen is left without a way out (Dec 4).
-// `settling`: the screen just came up (main.cpp's touch guard): its button is dim and does nothing yet.
-bool drawFoodWorking(const Board& board, uint32_t now, const String& message = String(), bool settling = false);
+// `elapsed`: time since the screen came up (main.cpp's touch guard): its button is dim and does nothing yet.
+bool drawFoodWorking(const Board& board, uint32_t now, const String& message, uint32_t elapsed);
 bool animating();
 #ifdef BEAVER_DEV_CONSOLE
 // Demo mode (the console's "demo on", until a restart): the lab may send taps over Wi-Fi ("demo_tap") to drive a
@@ -338,24 +348,24 @@ bool tapMarkShown(uint32_t now);  // a ring is on screen now: frames keep coming
 #else
 constexpr bool tapMarkShown(uint32_t) { return false; }
 #endif
-void setCacheWarn(uint32_t seconds);  // rows turn orange with this much prompt cache left (the board's cache_warn)
-void setOrdersTest(bool test);  // food orders are a dry run: the cart says "Test, no charge" before you touch Order  // the last frame has something sliding (a long chat name): draw the next one soon  // a few seconds of "Not sent", nothing to touch
-bool drawChoice(Choice& choice, uint32_t now, const Board* board = nullptr);
+void setCacheWarn(uint32_t seconds);  // times turn orange with this much prompt cache left (the board's cache_warn)
+void setOrdersTest(bool test);  // food orders are a dry run: the cart says "Test, no charge" before you touch Order
+bool drawChoice(Choice& choice, uint32_t now, const Board* board = nullptr, bool talking = false);
 
 void begin();
 void activity(uint32_t now);
 void pollPower(uint32_t now);
 // The idle carousel's Night view: the backlight stays dim until it wakes (activity alone does not undo it).
 void setNight(bool on);
-// Page dots on the main board, top right: `count` pages with `current` filled (0 = the board). count < 2 hides them.
+// Page dots on the main board: `count` pages with `current` filled (0 = the board). count < 2 hides them.
 void setPageDots(uint8_t count, uint8_t current);
 // Local time for the status bar (seconds since midnight, -1 hides it).
 void setClock(int32_t secondsOfDay);
-// The dot geometry, shared with the idle views so the dots stay put when you swipe.
-constexpr int kDotsRight = 310, kDotsGap = 11, kDotsY = 5, kDotRadius = 3;
+// Dec 16: feedback only, the key captured on touch down still owns the gesture.
+void setBoardPress(int row, bool newTask);
 // `liveText` is true when `caption` is speech, a transcript or a status line rather than the ambient caption.
 bool draw(Mood mood, const String& caption, const Cart& cart, bool dryRun,
-          bool speaking, bool canConfirm, uint32_t holdMs, const Board* board, bool liveText, bool macAsleep = false);
+          bool canConfirm, uint32_t holdMs, const Board& board, bool liveText, bool macAsleep = false);
 #ifdef BEAVER_DEV_CONSOLE
 // The console's "shot": the last frame over USB serial (scripts/screen_shot.py turns it into a PNG).
 void shot();

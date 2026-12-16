@@ -9,6 +9,7 @@ void begin();
 bool startRecording();
 bool recording();
 bool recordingAtCap();
+int recordedLevel(uint32_t now);  // 0-100, or -1 without complete PCM blocks
 uint8_t recordedPercent();  // how much of the 15 s a hold may last is used, 0-100 (shown while listening)
 bool pollRecording(FrameSink send);
 bool finishRecording(FrameSink send);

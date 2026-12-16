@@ -39,6 +39,7 @@ struct LimitRow {
 
 struct LimitGroup {
   char logo[12];
+  bool stale = false;
   std::array<LimitRow, 3> rows;
   uint8_t count = 0;
 };
@@ -75,7 +76,7 @@ struct PastOrder {
   char when[16];    // "Nov 16"
 };
 
-constexpr ui::Box kFoodRefresh{208, 18, 100, 44};  // Dec 15: the header leaves all three rows free
+constexpr ui::Box kFoodRefresh{208, 4, 100, 44};  // Dec 16: the pill sits inside the full hit area
 
 struct Hungry {
   Title title;
@@ -90,12 +91,20 @@ struct Night {
   Line line1, line2;
 };
 
+struct Clock {
+  int32_t seconds = -1;
+  uint32_t receivedAt = 0;
+  int32_t at(uint32_t now) const {
+    return seconds < 0 ? -1 : static_cast<int32_t>((seconds + (now - receivedAt) / 1000) % 86400);
+  }
+};
+
 struct Board {
   bool active = false;
   std::array<View, kCarouselViews> order{};
   uint8_t count = 0;  // views in the swipe order
   View home = View::Today;
-  int32_t clock = -1;    // local seconds since midnight when the message was built; -1 unknown
+  Clock clock;           // last valid local time, even while DevinDash hides the carousel
   int32_t nightIn = -1;  // seconds after receipt when Night may show; -1 not tonight
   bool hasNight = false;
   uint32_t receivedAt = 0;  // millis() when the message arrived
@@ -111,13 +120,9 @@ struct Board {
 };
 
 // Replaces `out` with board.idle; a missing or malformed part only leaves its view out.
-void decode(JsonVariantConst idle, Board& out);
-// Seconds since midnight now, from the lab's clock and the time since the message arrived.
-uint32_t clockNow(const Board& idle, uint32_t now);
+void decode(JsonVariantConst idle, Board& out, uint32_t now);
 // Draws one view (with the page dots) or Night, and sends the frame to the panel.
-bool draw(View view, const Board& idle, const ui::Board& board, uint32_t now);
-// True while the last frame drawn has a long line sliding (the food page's last order): draw the next one soon.
-bool animating();
+bool draw(View view, const Board& idle, const ui::Board& board, uint32_t now, bool refreshDown = false);
 // The Usage page scrolls by whole agents (Dec 4: "scroll, don't shrink"): the first one shown, and whether
 // one below did not fit. main.cpp moves it on a vertical swipe.
 extern int limitsFirst;

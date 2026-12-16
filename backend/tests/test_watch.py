@@ -972,7 +972,7 @@ def test_a_permission_card_counts_down_to_the_approvals_deadline_and_says_when_t
 
 def test_an_agents_question_card_names_its_chats_board_row_and_the_control_center_does_not(tmp_path):
     """Later on the beaver (Dec 5 review) puts an agent's card aside until its chat's row is tapped: the card carries
-    that row's key, the same "key" the board rows carry. The control center (and a draft of your words) carry none."""
+    that row's key, the same "key" the board rows carry. The control center has no chat."""
     import threading
 
     app = create_watch_app(SECRET, usage_file=None, speaker=WavSpeaker(tmp_path), card_seconds=60, transcripts=None,
@@ -1013,6 +1013,41 @@ def test_an_agents_question_card_names_its_chats_board_row_and_the_control_cente
             assert menu["title"] == "Control center" and "key" not in menu
             dev.send_json({"type": "choose", "id": menu["id"], "index": -1})
             assert next_choice(dev)["id"] is None
+
+
+def test_a_row_draft_names_the_whole_chat_and_redo_identifies_the_draft_it_replaces(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        app = create_watch_app(SECRET, usage_file=None)
+        device, watcher = app.state.device, app.state.watcher
+        shown = asyncio.Queue()
+        choice = device.choice
+
+        async def show(card):
+            await choice(card)
+            if card:
+                shown.put_nowait(card)
+
+        monkeypatch.setattr(device, "choice", show)
+        title = "Add the rate limits and expiration tests for the billing API"
+        await watcher.update("codex", "a", name=title, state="working", quiet=True)
+        reply = asyncio.create_task(device._on_row_text("codex:a", "Please add a test."))
+        first = await asyncio.wait_for(shown.get(), 1)
+        assert first["title"] == "Your words for " + title and first["key"] == "codex:a"
+        assert "source_card" not in first
+        assert app.state.commands.answer_claude("", "Please add two tests.") == "draft"
+        redo = await asyncio.wait_for(shown.get(), 1)
+        assert redo["source_card"] == first["id"] and redo["key"] == first["key"]
+        await device._on_choose(redo["id"], redo["options"].index("Delete"))
+        await asyncio.wait_for(reply, 1)
+        say = AsyncMock()
+        monkeypatch.setattr(watcher, "say", say)
+        await device._on_row_text("codex:gone", "Please add a test.")
+        say.assert_awaited_once_with("That chat is unavailable. Nothing sent.")
+        assert shown.empty()
+
+    run(scenario)
 
 
 def test_with_approvals_off_the_permission_endpoint_never_decides(tmp_path):
@@ -1662,7 +1697,7 @@ def test_only_a_beaver_that_asks_for_the_board_gets_the_session_rows(tmp_path, m
             assert [lab_fw.receive_json()["type"] for _ in range(2)] == ["state", "agent_card"]  # the screen again after hello
             board = lab_fw.receive_json()
             assert board.pop("idle")["active"] is False  # the lab just started: no idle screens yet (test_idle_views.py)
-            assert board == {"type": "board", "show": True, "focus": False, "muted": False, "orders_test": True, "beep": 0, "beep2": 0, "remote": "", "sound": "talk", "volume": "high", "chime": 0, "chime2": 0, "cache_warn": 600, "headline": "No sessions", "today": "", "rows": [], "footer": "", "usage": [], "card": None,
+            assert board == {"type": "board", "show": True, "focus": False, "muted": False, "orders_test": True, "ptt_targets": True, "beep": 0, "beep2": 0, "remote": "", "sound": "talk", "volume": "high", "chime": 0, "chime2": 0, "cache_warn": 600, "headline": "No sessions", "today": "", "rows": [], "footer": "", "usage": [], "card": None,
                                  "tasks": [],  # voice tasks off: no New task button
                                  "beaver": {"mood": "resting", "chomp": 0, "dam": 0, "line": "All quiet",
                                             "fed": {"lit": 0, "of": 8, "step": "1M"}, "fed_burst": 0}}

@@ -12,6 +12,7 @@
 
 #include "audio.h"
 #include "console.h"
+#include "ds.h"
 #include "idle_ui.h"
 #include "net.h"
 #include "ui.h"
@@ -22,11 +23,12 @@ constexpr uint32_t kTapMs = 300;
 constexpr uint32_t kSwipeWaitMs = 250;  // a finger that stays still this long is a hold-to-talk
 constexpr int kSwipePx = 40;
 constexpr int kStillPx = 30;  // a resting finger drifts: this much still counts as a hold-to-talk after 250 ms
-constexpr uint32_t kTalkAnywayMs = 600;
-constexpr uint32_t kRowHoldMs = 600;  // on a row a touch is a tap (its panel) unless held this long (talk)  // a finger still down this long that has not swiped is talking
+constexpr uint32_t kRowHoldMs = 600;  // a shorter touch opens the row's panel
 constexpr uint32_t kNotSentMs = 3500;  // how long "Not sent" stays when a card closed during your countdown
+constexpr uint32_t kWritingMs = 8000, kHandoffMs = 120;
+ui::Conversation notSentHeader;
 uint32_t notSentAt = 0;
-bool notSentFood = false;  // that card was DevinDash's options: the notice says so, not "answer it on your Mac"
+ui::Notice notSentReason = ui::Notice::Question;
 // (The new-card touch guard, ui::kNewCardMs, lives with ui::Choice::settling: drawChoice dims its buttons meanwhile.)
 // The relay lets Order through for 60 s after the total was heard (its speak_done, order.py), then asks to hear
 // it again. The beaver counts from when it sent speak_done, before the relay starts counting, and takes Order away
@@ -101,7 +103,6 @@ struct Gesture {
   bool refresh = false;  // Dec 15: a Refresh button that appeared under a finger never spends a message
   ui::FaceTarget face = ui::FaceTarget::None;  // the target on the big face when the finger landed
   bool faceMoved = false;  // a drag back to the starting point still isn't a tap (Dec 15)
-  bool reply = false;   // it started on Reply in a chat's sheet: held, it talks to that chat  // the last point seen: a fast flick may lift before hold() saw it move
   bool wake = false;  // it landed on Night: a tap only wakes the carousel
   String pageCard;         // Page: the card whose text it started on; a card that replaced it gets no page turn
   bool talkTap = false;    // it started on a card's talk button (Other, Reply, Redo): a quick tap opens the talk screen
@@ -110,7 +111,12 @@ struct Gesture {
   bool board = false;      // it started on the main board's page: its empty spots never listen (Dec 5 design)
   bool newTask = false;    // it started on the main screen's New task button: a tap opens the New task screen
   String taskAgent;        // it started on an agent of the New task screen: a quick tap opens that agent's talk screen
-  bool forTask = false;    // it records a task for the agent chosen on the New task screen
+  ui::Box box{};
+  uint16_t page = 0;
+  int8_t option = -1;
+  bool suggestedEnd = false;
+  bool leftRow = false;  // keep tracking a possible swipe, but never re-arm this row
+  ui::Conversation rowHeader;
 };
 
 Settings settings;
@@ -193,6 +199,17 @@ String panelShownKey;
 uint32_t panelShownWait = 0;
 bool panelShownHideable = false;
 String panelShownSuggestion;
+ui::Box panelSuggestionBox{};
+ui::Conversation panelHeader, armedHeader;
+std::array<String, 3> shownTasks;
+uint8_t shownTaskCount = 0;
+struct ShownRow {
+  String key;
+  ui::Conversation header;
+  bool suggested = false;
+};
+std::array<ShownRow, 5> shownRows;
+uint8_t shownRowCount = 0;
 #ifdef BEAVER_DEV_CONSOLE
 bool previewShown = false;  // a screenshot reply can demonstrate the timer, never send the Mac's real words
 #else
@@ -211,7 +228,54 @@ bool taskPick = false;
 String taskTalk;
 int8_t taskPressed = -1;  // the agent button under your finger
 uint32_t taskPickedAt = 0;
-const char* const kTaskExample = "\"Investigate why signup emails bounce\"";
+// Dec 16: the finger can go away before ptt_end (or stay down past the sample cap).
+// This owns presentation only. The gesture and the audio ring still own capture.
+enum class Origin { None, Card, Panel, Row, Task, General };
+struct VoiceTurn {
+  Origin origin = Origin::None;
+  ui::Conversation header;
+  String key, card, parent;
+  uint32_t number = 0, downAt = 0, writingAt = 0;
+  uint16_t page = 0;
+  bool armed = false, review = true, replacing = false, listening = false;
+
+  bool active() const { return origin != Origin::None && number == turn; }
+  bool writing() const { return active() && writingAt; }
+};
+VoiceTurn voice;
+std::optional<uint32_t> handoffAt;
+String handoffParent;
+String micError;
+uint32_t micErrorAt = 0;
+bool writingShown = false;
+
+void endView() {
+  if (voice.writing()) {
+    // A late transcript must not cover the next destination or keep a restored board inert.
+    localThinking = false;
+    transcript = "";
+  }
+  voice = {};
+  handoffParent = "";
+  handoffAt.reset();
+  choice.answeringAt = 0;
+  redraw = true;
+}
+
+void micFailure(const char* message) {
+  endView();
+  micError = message;
+  micErrorAt = millis();
+  taskPressed = panelPressed = -1;
+}
+
+int rowIndex(const String& key) {
+  if (!key.isEmpty()) {
+    for (int i = 0; i < board.rowCount; ++i) if (board.rows[i].key == key) return i;
+  }
+  return -1;
+}
+
 uint32_t lastTouchAt = 0;
 bool touchedOnce = false;
 bool carouselShown = false;
@@ -246,7 +310,11 @@ String foodScreen() { return board.foodPhase + (foodMessage().isEmpty() ? "" : "
 bool foodSettling(uint32_t now) { return foodShown != foodScreen() || now - foodShownAt < ui::kNewCardMs; }
 
 void clearGesture() {
-  if (gesture.target == Target::Voice) cancelTurnPending = true;
+  if (gesture.target == Target::Voice) {
+    cancelTurnPending = true;
+    endView();
+  }
+  panelPressed = taskPressed = choice.pressed = -1;
   if (gesture.target != Target::None) redraw = true;
   gesture = {};
 }
@@ -327,11 +395,12 @@ void removeSpeech(size_t i) {
   speeches[--speechCount].reset();
 }
 
+bool replayShown = false;
 bool canReplayCart() {
-  return inConfirm() && !submitted && !cancelSent &&
+  return inConfirm() && ui::orderable(state.cart) && !submitted && !cancelSent && !cartTimer.running() &&
          (cartNeedsReplay || (currentPresentation() && !presentation->heard &&
                               !findSpeech(presentation->id)) ||
-          (orderLapsed(millis()) && !cartTimer.running()));  // "Tap to hear the total again"
+          orderLapsed(millis()));
 }
 
 bool expired(const Speech& speech, uint32_t now) {
@@ -367,6 +436,10 @@ void onSpeechFrame(uint32_t id, const uint8_t* data, size_t bytes) {
 void onConnection(bool connected) {
   // net delivers session changes after its WebSocket callback has returned.
   socketUp = connected;
+  endView();
+  micError = talkRow = "";
+  writingShown = false;
+  shownRowCount = shownTaskCount = 0;
   doneChime = needsYouChime = {};  // First counts on each connection are a baseline, never a sound.
   ui::updateBeaver(board.beaver, {});
   board.beaver = {};
@@ -622,13 +695,13 @@ void decodeBoard(JsonObjectConst doc) {
     pageChosen = -1;  // return from a swipe page even if another session was already waiting
     ui::showList();
   }
-  idle::decode(doc["idle"], idleBoard);  // straight into the global: no second copy of it on the stack
-  idleBoard.receivedAt = next.receivedAt;
+  idle::decode(doc["idle"], idleBoard, next.receivedAt);  // no second copy of the board on the stack
   board = std::move(next);
   if (doc["show"].is<bool>()) everConnected = true;  // a real board, even one hidden by DevinDash (Dec 15)
 }
 
 void rejectState() {
+  endView();
   Serial.println("[bb] invalid WebSocket state");
   haveState = false;
   localThinking = false;
@@ -662,6 +735,12 @@ void onMessage(const uint8_t* payload, size_t length) {
                              next.cart.reorderItems != state.cart.reorderItems ||
                              next.cart.fulfillment != state.cart.fulfillment ||
                              next.cart.pickupFrom != state.cart.pickupFrom || next.cart.address != state.cart.address;
+    // Dec 16: a repeated Ordered update keeps the original clock. A new visit, even for the same meal, starts fresh.
+    if (next.mood == Mood::Ordered) {
+      const bool same = haveState && state.mood == Mood::Ordered && !cartChanged && next.dryRun == state.dryRun;
+      next.cart.orderedAt = same ? state.cart.orderedAt : millis();
+      next.cart.orderedClock = same ? state.cart.orderedClock : idleBoard.clock.at(next.cart.orderedAt);
+    }
     const bool etaChanged = next.cart.eta != state.cart.eta;
     const bool cartCleared = (cartChanged || etaChanged) &&
                              next.cart.itemCount == 0 && next.cart.total.isEmpty() &&
@@ -690,13 +769,21 @@ void onMessage(const uint8_t* payload, size_t length) {
     if (!haveState && next.mood == Mood::Confirm && next.cart.itemCount > 0 &&
         !next.cart.total.isEmpty()) cartNeedsReplay = true;
     // A voice gesture owns its recording until release, even across a cart revision.
+    next.cart.revision = cartRevision;
     state = std::move(next);
+    if (state.mood == Mood::Confirm || state.mood == Mood::Ordered || state.mood == Mood::NoBackend ||
+        (state.mood == Mood::Error && (handoffAt || voice.writing()))) {
+      endView();
+    }
     haveState = true;
     everConnected = true;
     localThinking = false;
     screenCurrent = false;
     if (state.mood != Mood::Thinking) transcript = "";
+    // Dec 16: an idle reply with Close can be DevinDash's entire answer. Only thinking gets a "food" update.
+    if (voice.writing() && voice.origin == Origin::General && foodWorking()) endView();
   } else if (type == "board") {
+    if (doc["ptt_targets"] == true) net::pttTargets = true;  // until the socket drops (HIDE_BOARD omits it)
     decodeBoard(doc.as<JsonObjectConst>());
   } else if (type == "food") {
     // The lab while DevinDash has the screen: the working screen's facts. A board with show=true ends it.
@@ -706,6 +793,7 @@ void onMessage(const uint8_t* payload, size_t length) {
     board.foodPhase = doc["phase"] | "working";
     board.foodElapsed = doc["elapsed"] | 0u;
     board.foodAt = millis();
+    if (voice.writing() && voice.origin == Origin::General && foodWorking()) endView();
     redraw = true;
   } else if (type == "goto" && doc["view"].is<const char*>()) {
     // The control center's Limits or Order food: that swipe page, as if you had swiped to it. Home (Dec 15): the
@@ -745,9 +833,28 @@ void onMessage(const uint8_t* payload, size_t length) {
                       (choice.countdown.index < choice.count || choice.countdown.index == ui::kSuggestion) &&
                       (!doc["id"].is<const char*>() || doc["id"].as<String>() != choice.id);
     if (lost) {
+      notSentHeader = choice.header;
       notSentAt = millis();
-      notSentFood = choice.food || choice.reorder;  // a past order: DevinDash's too, not a question on the Mac
+      notSentReason = choice.food || choice.reorder ? ui::Notice::Food : ui::Notice::Question;
       Serial.println("[bb] the card closed during the countdown: not sent");
+    }
+    const String incoming = doc["id"] | "";
+    const bool replaced = incoming != choice.id;
+    const bool sending = choice.compact && choice.sent >= 0 && choice.sent < choice.count && choice.options[choice.sent] == "Send";
+    const bool replacing = voice.writing() && voice.replacing;
+    // Dec 16: a null can arrive on either side of the covered question. Keep one deadline for both.
+    const String& parent = handoffAt ? handoffParent : replacing ? voice.parent : choice.parentId;
+    const bool pending = (sending || replacing || handoffAt) && (incoming.isEmpty() || incoming == parent);
+    if (pending && !handoffAt) {
+      handoffAt = millis();
+      handoffParent = parent;
+    }
+    const String covered = choice.compact ? choice.parentId : choice.id;
+    if (replaced) {
+      screenCurrent = false;
+      micError = "";
+      if (gesture.target == Target::Choose || gesture.target == Target::Page || gesture.target == Target::Pending)
+        clearGesture();
     }
     if (!doc["id"].is<const char*>()) {
       choice = {};  // the card put aside stays aside: the lab says "later_gone" when it closes
@@ -763,12 +870,32 @@ void onMessage(const uint8_t* payload, size_t length) {
       const uint32_t wait = doc["wait"] | 0u;
       const String suggestion = readSuggestion(doc.as<JsonVariantConst>());
       // A repeated id may refresh the same question. Never carry a press or countdown to different words or a new wait.
-      const bool changed = !card.suggestion.isEmpty() &&
-                           (card.key != key || card.wait != wait || card.suggestion != suggestion ||
-                            card.question != (doc["question"] | ""));
-      if (id != card.id || changed) {
+      bool optionsChanged = false;
+      int option = 0;
+      for (JsonVariantConst item : doc["options"].as<JsonArrayConst>()) {
+        if (option < int(card.options.size()) && item.is<const char*>())
+          optionsChanged |= card.options[option++] != item.as<String>();
+      }
+      const bool newSuggestion = !card.suggestion.isEmpty() && (card.key != key || card.wait != wait ||
+                                 card.suggestion != suggestion || card.question != (doc["question"] | ""));
+      const bool changed = card.active && (newSuggestion || card.key != key || card.wait != wait ||
+                           card.question != (doc["question"] | "") || card.compact != (doc["compact"] == true) ||
+                           card.instant != (doc["instant"] == true) || card.refused != (doc["style"] == "refused") ||
+                           card.other != (option < 4 && doc["other"] == true) ||
+                           card.agent != (doc["agent"] | "") || card.title != (doc["title"] | "") ||
+                           optionsChanged || option != card.count);
+      const bool fresh = id != card.id || changed;
+      if (fresh && !aside) {
+        screenCurrent = false;
+        if (gesture.target == Target::Choose || gesture.target == Target::Page) clearGesture();
+      }
+      if (fresh) {
+        // Refresh the targets without restarting the guard on an ordinary same-id update.
+        static uint32_t revision = 0;
+        const auto shownAt = id != card.id || newSuggestion ? std::nullopt : card.shownAt;
         card = {};
-        card.shownAt = millis();  // a new card in the place of the last: a second tap must not land on it (Dec 3)
+        card.revision = ++revision;
+        card.shownAt = shownAt;
       } else if (doc["instant"] == true) {
         card.sent = -1;  // the control center refreshed after a tile acted (Dec 15): it takes the next touch too
         card.pressed = -1;
@@ -822,7 +949,25 @@ void onMessage(const uint8_t* payload, size_t length) {
       // sent again brings what is left then, so the count goes on from the same moment.
       card.timed = doc["left_ms"].is<uint32_t>();
       card.endsAt = millis() + (doc["left_ms"] | 0u);
-      card.redo = false;  // a new draft or card: back to its buttons
+      if (fresh) {
+        card.header = ui::conversation(card);
+        if (card.compact) {
+          card.parentId = covered;
+          // Dec 16: only the lab can link a draft to the card we spoke over. Row and legacy drafts
+          // keep the lab's identity, even when two titles have the same first 45 characters.
+          if (voice.writing() && voice.origin == Origin::Card && !voice.card.isEmpty() &&
+              doc["source_card"] == voice.card.c_str() && !key.isEmpty() && key == voice.key &&
+              card.header.agent == voice.header.agent) {
+            // The question and its draft have different title limits. Keep the room we showed while writing.
+            card.header.reserveLater = voice.header.reserveLater;
+            card.header.large = voice.header.large;
+            // Older labs may return only a prefix. Use the most complete title for this same card.
+            if (voice.header.title.startsWith(card.header.title)) card.header.title = voice.header.title;
+            if (voice.replacing) card.parentId = voice.parent;
+          }
+        }
+      }
+      if (!pending && fresh) endView();
       if (!aside) {
         // The lab shows another question only once the one put aside has closed; only your own cards (a draft, the
         // control center) come over it while it waits.
@@ -831,12 +976,28 @@ void onMessage(const uint8_t* payload, size_t length) {
         taskTalk = "";
       }
     }
+    if (!choice.active && !handoffAt && voice.origin == Origin::Card) endView();
     redraw = true;
   } else if (type == "transcript" && ready()) {
-    if (!doc["turn"].is<uint32_t>() || doc["turn"].as<uint32_t>() != turn ||
-        !doc["text"].is<const char*>() || gesture.target == Target::Voice) return;
+    if (!doc["turn"].is<uint32_t>() || doc["turn"].as<uint32_t>() != turn || !doc["text"].is<const char*>()) return;
+    // Only over this turn's own Writing view: a late answer never covers a screen you opened since (Sol, Dec 16).
+    if (doc["rejected"] == true && voice.writing() && !inConfirm() && state.mood != Mood::Ordered &&
+        gesture.target == Target::None && !choice.countdown.running() && !panelTimer.running()) {
+      notSentHeader = voice.header;
+      notSentReason = ui::Notice::Selection;
+      notSentAt = millis();
+      endView();
+      return;
+    }
+    if (!voice.writing()) return;
     transcript = doc["text"].as<String>();
-    if (transcript.isEmpty()) localThinking = false, choice.answeringAt = 0;  // heard (or not): the card's buttons are back
+    if (transcript.isEmpty()) {
+      localThinking = false;
+      if (!handoffAt) {  // DevinDash can clear the transcript just before its draft.
+        handoffAt = millis();
+        handoffParent = voice.parent;
+      }
+    }
   } else if (type == "speak_end" || type == "speak_cancel") {
     if (!doc["id"].is<uint32_t>()) return;
     const uint32_t id = doc["id"];
@@ -967,14 +1128,22 @@ bool redrawnSinceTouch = false;
 uint32_t touchDownMs = 0;  // when the last touch landed, until the screen answered it (latency probe)
 
 bool sendCardSuggestion(const ui::Choice& card) {
-  if (previewShown || card.suggestion.isEmpty() || !card.suggestionBox.width) return false;
-  // A live board can invalidate a card by replacing or dropping its row. Only the card supplies the wait.
-  const auto matches = [&card](const ui::BoardRow& row) { return row.key == card.key && row.wait == card.wait; };
-  if (board.show && std::none_of(board.rows.begin(), board.rows.begin() + board.rowCount, matches)) return false;
+  if (previewShown || ui::previewingSuggestion() || card.suggestion.isEmpty() || !card.suggestionBox.width) return false;
+  if (!ui::suggestionCurrent(card, board)) return false;
   return net::sendSuggestion(card.key.c_str(), card.wait);
 }
 
 bool paint(uint32_t now, bool force = false) {
+  const bool expired = choice.active && choice.timed && static_cast<int32_t>(choice.endsAt - now) <= 0;
+  const bool cart = ready() && (state.mood == Mood::Confirm || state.mood == Mood::Ordered);
+  if (handoffAt && (now - *handoffAt >= kHandoffMs || cart || expired || !ready() || notSentAt)) {
+    endView();
+  }
+  if (voice.writing() && (now - voice.writingAt >= kWritingMs || expired || !ready() || cart ||
+      (voice.origin == Origin::Row && (rowIndex(voice.key) < 0 || board.card)))) {
+    endView();
+  }
+  if (!micError.isEmpty() && now - micErrorAt >= 2000) micError = "", redraw = true;
   static bool settlingShown = false;  // a new card's touch guard just ended: its buttons light up now, not a frame later
   const bool settling = (choice.active && choice.settling(now)) ||
                         (!foodShown.isEmpty() && now - foodShownAt < ui::kNewCardMs);  // the food screen's, too
@@ -990,7 +1159,9 @@ bool paint(uint32_t now, bool force = false) {
 #endif
   if (!force && !redraw) {
     const uint32_t interval = gesture.target == Target::Hold ? kHoldFrameMs :
-                              ui::animating() || idle::animating() || mark ? kSlideFrameMs : kFrameMs;
+                              voice.listening && !voice.writing() ? kSlideFrameMs :
+                              voice.writing() || choice.countdown.running() || panelTimer.running() ? kFrameMs :
+                              ui::animating() || mark ? kSlideFrameMs : kFrameMs;
     if (!ui::beaverFrameDue(now, lastFrame, now - lastFrame >= interval)) return false;
   }
   redrawnSinceTouch = true;
@@ -1015,7 +1186,20 @@ bool paint(uint32_t now, bool force = false) {
   Mood mood = socketUp ? Mood::Idle : Mood::NoBackend;
   if (ready()) mood = localThinking ? Mood::Thinking : state.mood;
   if (ready() && audible && mood != Mood::Confirm && mood != Mood::Ordered) mood = Mood::Speaking;
-  if (ready() && gesture.target == Target::Voice) mood = audio::recording() ? Mood::Listening : Mood::Idle;
+  const bool capture = voice.active() && gesture.target == Target::Voice && audio::recording() && !cart;
+  const bool pressing = capture && !voice.listening;
+  if (capture && voice.listening) mood = Mood::Listening;
+  // A card waiting behind a cart must not pause the destination's full-text reveal.
+  const bool busy = settling || voice.active() || choice.countdown.running() || panelTimer.running() ||
+                    choice.redo || !talkRow.isEmpty() || !taskTalk.isEmpty();
+  ds::motion(now, gesture.target != Target::None || cartTimer.running() || (!cart && busy));
+  ui::feedback(cart || !ready() ? String() : micError,
+               pressing && !voice.armed && !gesture.talkTap && panelPressed < 0 && taskPressed < 0);
+  if (nightShown && (notSentAt || choice.active || voice.active() || cart || !canSwipe(mood))) {
+    ui::setNight(false);
+    nightShown = false;
+  }
+  shownRowCount = 0;
   // The cart went away (Cancel on the food working screen counts down with the same timer, index 1).
   if (cartTimer.running() && mood != Mood::Confirm && !(foodWorking() && cartTimer.index == 1)) cartTimer.cancel();
   if (cartTimer.due(now)) {  // Order or Cancel: the undo time ran out
@@ -1033,12 +1217,17 @@ bool paint(uint32_t now, bool force = false) {
     }
   }
   ui::setCartCountdown(&cartTimer);
+  const bool replay = canReplayCart();
   const bool canConfirm = mood == Mood::Confirm && currentPresentation() && ui::orderable(state.cart) &&
-                          !submitted && !cancelSent && orderInTime(now);
-  ui::setOrderLapsed(mood == Mood::Confirm && orderLapsed(now));
+                          !replay && !submitted && !cancelSent && orderInTime(now);
+  replayShown = false;
+  if (mood == Mood::Confirm) {
+    ui::setOrderState(cancelSent ? ui::OrderState::Cancelling : submitted ? ui::OrderState::Sending :
+                      replay ? ui::OrderState::Replay : ui::OrderState::Reading);
+  }
   const uint32_t holdMs = gesture.target == Target::Hold ? now - gesture.downAt : 0;
 
-  static const String waiting = "Waiting for state";
+  static const String waiting = "Waiting for your Mac";
   const String* caption = ready() ? &state.caption : &waiting;
   bool liveText = !ready();
   if (mood == Mood::Thinking && !transcript.isEmpty()) {
@@ -1056,13 +1245,28 @@ bool paint(uint32_t now, bool force = false) {
     shownId.reset();  // a notice covering the cart must not accept an Order hold (Dec 15)
     carouselShown = false;
     ui::setPageDots(0, 0);
-    screenCurrent = notSentFood
-        ? ui::drawNotice("Not sent", "The question closed before your choice went out. Nothing was sent.")
-        : ui::drawNotice("Not sent", "That question closed before your answer went out. Answer it on your Mac.");
+    ui::feedback("");
+    screenCurrent = ui::drawNotice(notSentHeader, notSentReason);
     return screenCurrent;
   }
   if (notSentAt) notSentAt = 0, redraw = true;
-  if (ready() && choice.active && gesture.target != Target::Voice && mood != Mood::Confirm && mood != Mood::Ordered) {
+  if (handoffAt) {
+    // Dec 16: retain the neutral pending sprite while parent/null and replacement cross on the wire.
+    shownId.reset();
+    carouselShown = false;
+    return false;
+  }
+  writingShown = false;
+  if (ready() && !cart && (capture || voice.writing()) &&
+      (voice.listening || voice.armed || voice.writing()) && !(voice.writing() && voice.origin == Origin::Panel)) {
+    carouselShown = false;
+    shownId.reset();
+    writingShown = voice.writing();
+    const auto phase = writingShown ? ui::VoicePhase::Writing : voice.listening ? ui::VoicePhase::Listening : ui::VoicePhase::Ready;
+    screenCurrent = ui::drawVoice(voice.header, phase, now, voice.review, voice.replacing, voice.origin == Origin::Task, pressing);
+    return screenCurrent;
+  }
+  if (ready() && choice.active && !cart) {
     carouselShown = false;  // a decision owns the screen: its buttons, or hold anywhere else to answer by voice
     ui::setPageDots(0, 0);
     if (choice.countdown.due(now)) {  // the undo time ran out: now it is sent
@@ -1070,6 +1274,7 @@ bool paint(uint32_t now, bool force = false) {
       choice.countdown.cancel();
       if (option == ui::kSuggestion) {
         if (sendCardSuggestion(choice)) choice.sent = option;
+        else if (!previewShown) choice.failed = true;
       } else if (option >= choice.count) {
         choice.redo = true;  // Redo / Other: nothing is sent; now hold anywhere and say it
         Serial.println("[bb] say it again");
@@ -1077,6 +1282,7 @@ bool paint(uint32_t now, bool force = false) {
         // A past order goes with its method (the lab refuses one without); "Not now" and other cards send none.
         const char* method = ui::pastOrderRow(choice, option) ? choice.method.c_str() : nullptr;
         if (net::sendChoice(choice.id.c_str(), option, method)) choice.sent = option;
+        else choice.failed = true;
         Serial.printf("[bb] chose option %d %s\n", option, method ? method : "");
       }
     }
@@ -1085,7 +1291,12 @@ bool paint(uint32_t now, bool force = false) {
       previewShown = ui::previewingSuggestion();
     }
 #endif
-    screenCurrent = ui::drawChoice(choice, now, &board);
+    if (choice.failed) ui::feedback("Couldn't send. Retry");
+    screenCurrent = choice.redo
+        ? ui::drawVoice(choice.header, ui::VoicePhase::Ready, now, choice.other || choice.compact, choice.compact)
+        : ui::drawChoice(choice, now, &board, pressing && gesture.talkTap);
+    // An overlay can outlast the guard. Start it only once the card itself reached the display.
+    if (screenCurrent && !choice.redo && !choice.shownAt) choice.shownAt = millis();
     shownId = std::nullopt;
     return screenCurrent;
   }
@@ -1094,23 +1305,25 @@ bool paint(uint32_t now, bool force = false) {
     for (int i = 0; i < board.rowCount; ++i) {
       if (board.rows[i].key == panelKey) at = i;
     }
+    bool sent = true;
     if (at < 0 || panelKey.isEmpty()) {
       // that chat left the board meanwhile: nothing is sent
     } else if (panelTimer.index == ui::kSuggestion) {
       const auto& row = board.rows[at];
       if (!previewShown && row.wait == panelWait && row.suggestion == panelShownSuggestion) {
-        net::sendSuggestion(panelKey.c_str(), panelWait);
+        sent = net::sendSuggestion(panelKey.c_str(), panelWait);
       }
     } else if (panelTimer.index == 1) {
-      net::sendOpenRow(panelKey.c_str());
-    } else if (net::sendClearRow(panelKey.c_str(), panelWait) && board.rows[at].state != ui::RowState::Waiting) {
+      sent = net::sendOpenRow(panelKey.c_str());
+    } else if ((sent = net::sendClearRow(panelKey.c_str(), panelWait)) && board.rows[at].state != ui::RowState::Waiting) {
       // A finished row is off the board now; the lab's next board agrees. A "needs you" row waits for the lab's
       // board: the lab keeps it when it asked something newer, or the beaver can still answer its permission.
       for (int i = at; i + 1 < board.rowCount; ++i) board.rows[i] = board.rows[i + 1];
       if (board.rowCount) --board.rowCount;
     }
     panelTimer.cancel();
-    rowOpen = -1;
+    if (sent) rowOpen = -1;
+    else micFailure("Couldn't send. Retry");
   }
   if (rowOpen < 0) panelTimer.cancel();
   if (rowOpen >= 0) {  // find the panel's chat again by its key (Codex review, Dec 3); gone from the list: close
@@ -1123,7 +1336,8 @@ bool paint(uint32_t now, bool force = false) {
   if (rowOpen >= 0 && (rowOpen >= board.rowCount || (now - rowOpenedAt > kPanelMs && !panelTimer.running()) || board.card ||
                        !ready())) rowOpen = -1;
   if (rowOpen < 0) talkRow = "";  // the talk screen goes with its chat's panel
-  if (rowOpen >= 0 && gesture.target != Target::Voice && mood != Mood::Confirm && mood != Mood::Ordered) {
+  if (voice.origin == Origin::Panel && voice.writing() && rowOpen < 0) endView();
+  if (rowOpen >= 0 && !cart) {
     carouselShown = false;
     ui::setPageDots(0, 0);
     if (talkRow.isEmpty()) {
@@ -1135,50 +1349,66 @@ bool paint(uint32_t now, bool force = false) {
 #ifdef BEAVER_DEV_CONSOLE
       if (panelTimer.index != ui::kSuggestion) previewShown = rowOpen == 0 && ui::previewingSuggestion();
 #endif
+      panelHeader = ui::conversation(shown);
       panelShownKey = shown.key;
       panelShownWait = shown.wait;
       panelShownHideable = shown.state != ui::RowState::Working;
       panelShownSuggestion = suggestion;
     }
     screenCurrent = talkRow.isEmpty()
-                        ? ui::drawRowPanel(board.rows[rowOpen], panelShownSuggestion, board.receivedAt, panelPressed, now, &panelTimer)
-                        : ui::drawTalk("Your words go to " + board.rows[rowOpen].title);
+        ? ui::drawRowPanel(board.rows[rowOpen], panelShownSuggestion, board.receivedAt, panelPressed, now,
+                           panelTimer, panelSuggestionBox, voice.writing() ? &voice.header : nullptr)
+        : ui::drawVoice(armedHeader, ui::VoicePhase::Ready, now, true);
     return screenCurrent;
   }
   // The New task screen goes like a chat's panel: untouched for kPanelMs, or when the lab no longer offers tasks.
   if (taskPick && (!ready() || !board.show || !board.taskCount || now - taskPickedAt > kPanelMs)) taskPick = false;
   if (!taskPick) taskTalk = "";
-  if (taskPick && gesture.target != Target::Voice && mood != Mood::Confirm && mood != Mood::Ordered) {
+  if (taskPick && !cart) {
     carouselShown = false;
     ui::setPageDots(0, 0);
-    screenCurrent = taskTalk.isEmpty()
-                        ? ui::drawNewTask(board, taskPressed)
-                        : ui::drawTalk("Your task goes to " + ui::taskAgentName(taskTalk), kTaskExample);
+    shownTaskCount = board.taskCount;
+    shownTasks = board.tasks;
+    screenCurrent = taskTalk.isEmpty() ? ui::drawNewTask(board, taskPressed)
+        : ui::drawVoice(armedHeader, ui::VoicePhase::Ready, now, true, false, true);
     return screenCurrent;
   }
-  if (foodWorking()) {  // Devin works on your food: what you asked, its latest step, the minutes, Cancel
+  if (foodWorking() || (pressing && !foodBefore.isEmpty())) {  // Devin works on your food: what you asked, its latest step, the minutes, Cancel
     carouselShown = false;
     ui::setPageDots(0, 0);
     foodShown = foodScreen();
     if (foodShown != foodBefore) foodShownAt = now;  // first drawn, or its button changed: the guard starts over
-    screenCurrent = ui::drawFoodWorking(board, now, foodMessage(), now - foodShownAt < ui::kNewCardMs);
+    screenCurrent = ui::drawFoodWorking(board, now, foodMessage(), now - foodShownAt);
     shownId = std::nullopt;
     return screenCurrent;
   }
-  carouselShown = canSwipe(mood);  // touches here wait to tell a swipe from a tap or a hold
+  carouselShown = canSwipe(mood) || (pressing && carouselShown);  // touches here wait to tell a swipe from a tap or a hold
   const int page = carouselShown ? currentPage(now) : 0;
   const bool night = carouselShown && page > 0 && pageChosen < 0 && nightDue(now);
   if (night != nightShown) ui::setNight(night);  // Night dims the backlight; waking restores it
   nightShown = night;
   ui::setPageDots(carouselShown ? idleBoard.count + 1 : 0, 0);
-  ui::setClock(idleBoard.clock >= 0 ? static_cast<int32_t>(idle::clockNow(idleBoard, now)) : -1);
+  ui::setClock(idleBoard.clock.at(now));
   if (carouselShown && page > 0) {
-    screenCurrent = idle::draw(night ? idle::View::Night : carouselView(now), idleBoard, board, now);
+    const bool refreshDown = gesture.target == Target::Pending && gesture.refresh &&
+                             idle::kFoodRefresh.contains(gesture.lastX, gesture.lastY);
+    screenCurrent = idle::draw(night ? idle::View::Night : carouselView(now), idleBoard, board, now, refreshDown);
   } else {
-    screenCurrent = ui::draw(mood, *caption, state.cart, state.dryRun, audible, canConfirm, holdMs,
-                             ready() ? &board : &kNoBoard, liveText, everConnected && !socketUp);
+    const bool down = gesture.target == Target::Pending && gesture.board;
+    ui::setBoardPress(down && !gesture.leftRow ? (gesture.rowKey.isEmpty() ? gesture.row : rowIndex(gesture.rowKey)) : -1,
+                      down && gesture.newTask);
+    screenCurrent = ui::draw(mood, *caption, state.cart, state.dryRun, canConfirm, holdMs,
+                             ready() ? board : kNoBoard, liveText, everConnected && !socketUp);
+  }
+  if (screenCurrent && carouselShown && page == 0 && !liveText) {
+    shownRowCount = board.rowCount;
+    for (int i = 0; i < shownRowCount; ++i) {
+      const auto& row = board.rows[i];
+      shownRows[i] = {row.key, ui::conversation(row), !ui::rowSuggestion(row, i).isEmpty()};
+    }
   }
   shownId = screenCurrent && canConfirm && !ui::cartCut ? std::optional<uint32_t>(presentation->id) : std::nullopt;
+  replayShown = screenCurrent && replay;
   return screenCurrent;
 }
 
@@ -1255,19 +1485,62 @@ void pollSpeech() {
 }
 
 // Hold-to-talk: stop the beaver, open a turn and record until release.
-void startVoice() {
-  // The mic's low-latency writer requires a plain LAN socket. Keep short taps without starting a turn.
+void startVoice(Origin origin = Origin::General, const String& destination = {}, bool armed = false) {
+  endView();
+  micError = "";
   if (net::remoteConnected()) {
-    gesture.target = Target::TapOnly;
+    gesture.target = origin == Origin::General || origin == Origin::Card ? Target::TapOnly : Target::Spent;
+    panelPressed = taskPressed = -1;
     return;
+  }
+  voice.origin = origin;
+  voice.armed = armed;
+  voice.downAt = gesture.downAt;
+  voice.key = destination;
+  if (origin == Origin::Card) {
+    voice.card = choice.id;
+    voice.key = choice.key;
+    voice.header = choice.header;
+    voice.parent = choice.parentId;
+    voice.page = choice.page;
+    voice.replacing = choice.compact;
+    voice.review = choice.other || choice.compact || choice.reorder;
+  } else if (origin == Origin::Panel || origin == Origin::Row) {
+    voice.header = armed ? armedHeader : origin == Origin::Panel ? panelHeader : gesture.rowHeader;
+    if (destination.isEmpty() || rowIndex(destination) < 0 || !net::sendRowTarget(destination.c_str())) {
+      gesture.target = Target::Spent;
+      micFailure("Mic unavailable");
+      return;
+    }
+  } else if (origin == Origin::Task) {
+    voice.header = {ui::taskAgentName(destination), "New task"};
+    if (!net::sendTaskAgent(destination.c_str())) {
+      gesture.target = Target::Spent;
+      micFailure("Mic unavailable");
+      return;
+    }
+  } else {
+    const bool food = board.food || (carouselShown && currentPage(millis()) > 0 && idleView == idle::View::Hungry);
+    voice.header = {food ? "DevinDash" : "Busy Beaver", ""};
+    voice.review = food;
   }
   cancelQueuedSpeech();
   pruneSpeech();
   localThinking = false;
   transcript = "";
-  if (net::sendTurn("ptt_start", ++turn)) {
+  voice.number = ++turn;
+  // Keep the preceding row_target/task_agent for older labs. Untargeted holds can go straight to DevinDash.
+  const char* target = origin == Origin::Card ? "card" : origin == Origin::Task ? "task" :
+                       origin == Origin::Panel || origin == Origin::Row ? "row" : nullptr;
+  if (net::startTurn(turn, target, voice.card)) {
     gesture.target = Target::Voice;
-    if (!audio::startRecording()) clearGesture();
+    if (!audio::startRecording()) {
+      clearGesture();
+      micFailure("Mic unavailable");
+    } else voice.listening = origin == Origin::Row;
+  } else {
+    gesture.target = Target::Spent;
+    micFailure("Mic unavailable");
   }
   redraw = true;
 }
@@ -1287,19 +1560,39 @@ void carouselTap(bool refresh) {
   Serial.println("[bb] touch tap");
 }
 
-void press(const m5::Touch_Class::touch_detail_t& touch) {
+void undoOrder() {
+  cartTimer.cancel();
+  cartFor.reset();
+  redraw = true;
+}
+
+void press(const m5::Touch_Class::touch_detail_t& touch, bool physical) {
   Serial.printf("[bb] touch down x=%d y=%d\n", touch.x, touch.y);
   touchDownMs = millis();
   redrawnSinceTouch = false;
-  if (!ready() || (!screenCurrent && cartTimer.index != 0)) return;  // allow undo even while a cart redraw is due
+  if (cartTimer.index == 0) {  // even a notice covering the cart must take tap-anywhere undo
+    undoOrder();
+    gesture.target = Target::Spent;
+    return;
+  }
+  if (handoffAt && voice.origin == Origin::Panel && rowOpen >= 0 && !choice.active) endView();
+  if (handoffAt || writingShown || notSentAt) {
+    if (handoffAt) endView();
+    redraw = true;
+    return;  // never press the frame underneath a notice, Writing or a pending replacement
+  }
+  if (!ready() || !screenCurrent) return;
   ui::listActivity(touchDownMs);
+  micError = "";
+  choice.failed = false;
+  if (voice.writing() && voice.origin == Origin::Panel) endView();  // its two action bands stay live
 
   gesture.downAt = touch.base_msec;
   gesture.finger = touch.id;
   if (inConfirm()) {
     if (localThinking || cancelSent) return;
     redraw = true;
-    if (cartTimer.running()) {  // a second touch while Order or Cancel counts down: undo, nothing is sent
+    if (cartTimer.running()) {  // Cancel is still pending
       cartTimer.cancel();
       gesture.target = Target::Spent;
       return;
@@ -1309,11 +1602,11 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
       gesture.target = Target::Spent;
       return;
     }
-    if (ui::kHold.contains(touch.x, touch.y) && !submitted && currentPresentation() &&
+    if (physical && ui::kHold.contains(touch.x, touch.y) && !submitted && currentPresentation() &&
         shownId == presentation->id && !ui::cartCut && orderInTime(millis())) {
       gesture.target = Target::Hold;
       gesture.presentation = shownId;
-    } else if (ui::kHold.contains(touch.x, touch.y) && canReplayCart()) {
+    } else if (ui::kHold.contains(touch.x, touch.y) && replayShown && canReplayCart()) {
       gesture.target = Target::Replay;
     } else if (ui::kCancel.contains(touch.x, touch.y)) {
       cartTimer.start(1, millis(), 0);  // Cancel: nothing leaves, so at once (Dec 4)
@@ -1321,12 +1614,10 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     }
   } else if (rowOpen >= 0 && !choice.active && !talkRow.isEmpty()) {
     // The talk screen for this chat: hold anywhere and speak to it; a quick tap goes back to its panel.
-    const bool sent = net::sendRowTarget(talkRow.c_str());
+    startVoice(Origin::Panel, talkRow, true);
     talkRow = "";
     rowOpenedAt = millis();
     redraw = true;
-    if (sent) startVoice();
-    else gesture.target = Target::Spent;
   } else if (rowOpen >= 0 && !choice.active) {
     // The row's panel: a second touch anywhere, including Hold to reply, undoes a pending send.
     if (panelShownKey.isEmpty()) {  // not painted yet: nothing on it can have been seen, so nothing is pressed
@@ -1344,7 +1635,7 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     if (panelPressed == 0 && !key.isEmpty() && panelTimer.index != ui::kSuggestion) {
       // Hold to reply is a talk button like Other and Redo (Codex, Dec 4: it waited 250 ms, they record at once):
       // held, it records for this chat; a quick tap opens the talk screen.
-      if (net::sendRowTarget(key.c_str())) startVoice();
+      startVoice(Origin::Panel, key);
       if (gesture.target == Target::Voice) gesture.talkRowKey = key;
       else gesture.target = Target::Spent;
       return;
@@ -1357,7 +1648,7 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     }
     panelKey = key;
     panelWait = panelShownWait;
-    if (!panelShownSuggestion.isEmpty() && ui::kPanelSuggestion.contains(touch.x, touch.y)) {
+    if (!panelShownSuggestion.isEmpty() && panelSuggestionBox.contains(touch.x, touch.y)) {
       panelTimer.start(ui::kSuggestion, millis());
     } else if (panelPressed == 1 && !key.isEmpty()) panelTimer.start(1, millis(), 0);  // Open on Mac: at once (low risk, Dec 4)
     else if (panelPressed == 2 && hideable && !key.isEmpty()) panelTimer.start(2, millis(), 0);  // Hide: at once
@@ -1368,9 +1659,7 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     taskTalk = "";
     taskPickedAt = millis();
     redraw = true;
-    if (net::sendTaskAgent(agent.c_str())) startVoice();
-    if (gesture.target == Target::Voice) gesture.forTask = true;
-    else gesture.target = Target::Spent;
+    startVoice(Origin::Task, agent, true);
   } else if (taskPick && !choice.active) {
     // The New task screen: each agent is a talk button, held it records a task for that agent at once (the lab is told
     // which first, like a chat's Hold to reply), a quick tap opens its talk screen. Close, or a touch outside the
@@ -1378,15 +1667,15 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     taskPickedAt = millis();
     redraw = true;
     taskPressed = -1;
-    for (int i = 0; i < board.taskCount; ++i) {
-      if (ui::taskAgentButton(i, board.taskCount).contains(touch.x, touch.y)) taskPressed = i;
+    for (int i = 0; i < shownTaskCount; ++i) {
+      if (ui::taskAgentButton(i, shownTaskCount).contains(touch.x, touch.y)) taskPressed = i;
     }
     if (taskPressed >= 0) {
-      const String agent = board.tasks[taskPressed];
-      if (net::sendTaskAgent(agent.c_str())) startVoice();
+      const String agent = shownTasks[taskPressed];
+      if (std::find(board.tasks.begin(), board.tasks.begin() + board.taskCount, agent) != board.tasks.begin() + board.taskCount)
+        startVoice(Origin::Task, agent);
       if (gesture.target == Target::Voice) {
         gesture.taskAgent = agent;
-        gesture.forTask = true;
       } else {
         gesture.target = Target::Spent;
         taskPressed = -1;
@@ -1396,15 +1685,13 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     gesture.target = Target::Spent;
     taskPick = false;
     Serial.println("[bb] new task: closed");
-  } else if (notSentAt && millis() - notSentAt < kNotSentMs) {
-    gesture.target = Target::Spent;  // "Not sent" is on screen: the card under it cannot be touched (Codex, Dec 3)
   } else if (choice.active && choice.settling(millis())) {
     // A question that just took the screen (often right after you answered another): this touch was not for it. Its
     // buttons are drawn dim until then (drawChoice), and this touch is never replayed.
     gesture.target = Target::Spent;
     Serial.println("[bb] touch ignored: the card just appeared");
-  } else if (choice.active && choice.answeringAt && millis() - choice.answeringAt < 8000) {
-    gesture.target = Target::Spent;  // "Sending your answer...": its buttons are not on screen
+  } else if (choice.active && choice.answeringAt && millis() - choice.answeringAt < kWritingMs) {
+    gesture.target = Target::Spent;  // Writing covers the buttons
   } else if (choice.active &&
              (choice.pendingRow >= 0 || (choice.countdown.running() && ui::pastOrderRow(choice, choice.countdown.index)))) {
     // A past order waits for its method or counts down (Dec 9): Pickup or Delivery sets the method and counts the 3 s
@@ -1430,7 +1717,7 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     gesture.target = Target::Spent;
   } else if (choice.active && choice.sent < 0) {
     if (choice.redo) {
-      startVoice();  // "say it again": hold anywhere; a quick tap goes back to the card (release)
+      startVoice(Origin::Card, {}, true);  // "say it again": hold anywhere; a quick tap goes back to the card (release)
       return;
     }
     if (ui::canLater(choice) && ui::laterButton().contains(touch.x, touch.y)) {
@@ -1449,7 +1736,7 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
       // The talk button (Other, Reply, Redo): held, it records at once; a quick tap opens the talk screen. It sends
       // nothing, so no undo countdown (before Dec 4: 5 s of waiting, then the instruction to hold).
       if (net::remoteConnected()) gesture.target = Target::Spent;
-      else startVoice();
+      else startVoice(Origin::Card);
       if (gesture.target == Target::Voice) gesture.talkTap = true;
       redraw = true;
       return;
@@ -1463,7 +1750,12 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
         }
         // Too close to the card's deadline for this option's undo time: it is dim and does nothing (Dec 4).
         gesture.target = ui::answerFits(choice, button, millis()) ? Target::Choose : Target::Spent;
-        if (gesture.target == Target::Choose) choice.pressed = button;
+        if (gesture.target == Target::Choose) {
+          gesture.option = choice.pressed = button;
+          gesture.pageCard = choice.id;
+          gesture.page = choice.page;
+          gesture.box = ui::choiceButton(choice, button);
+        }
         redraw = true;
         return;
       }
@@ -1480,15 +1772,17 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
       // on it became a recording). Bound to this card: one that replaces it gets no page turn.
       gesture.target = Target::Page;
       gesture.pageCard = choice.id;
+      gesture.page = choice.page;
+      gesture.box = ui::pageTextBox(choice);
       return;
     }
-    startVoice();  // anywhere else on the card: hold to answer in your own words
+    startVoice(Origin::Card);  // anywhere else on the card: hold to answer in your own words
   } else if (choice.active) {
     // "Sending..." is on the card: nothing on it acts, and the touch must not fall through to the screen under it (the
     // food working screen's Cancel sat under the third past order, Dec 9).
     gesture.target = Target::Spent;
   } else if (carouselShown) {
-    // Not yet a swipe, a tap or a hold: hold() decides within 150 ms (300 ms on Night, where a tap only wakes).
+    // Not yet a swipe, a tap or a hold: hold() decides after 250 ms (300 ms on Night, where a tap only wakes).
     gesture.target = Target::Pending;
     gesture.row = -1;
     // The list is on screen only on the board page with no speech or transcript card over it.
@@ -1500,8 +1794,16 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     gesture.newTask = listShown && board.taskCount && ui::newTaskButton().contains(touch.x, touch.y);
     gesture.menu = listShown && !gesture.newTask && ui::menuButton().contains(touch.x, touch.y);
     if (listShown) {
-      for (int i = 0; i < board.rowCount; ++i) {
-        if (ui::rowBox(i).contains(touch.x, touch.y)) gesture.row = i, gesture.rowKey = board.rows[i].key;
+      for (int i = 0; i < shownRowCount; ++i) {
+        const auto row = ui::rowBox(i);
+        if (!row.contains(touch.x, touch.y)) continue;
+        gesture.row = i;
+        gesture.rowKey = shownRows[i].key;
+        gesture.rowHeader = shownRows[i].header;
+        const auto end = ui::suggestionEnd(row);
+        gesture.suggestedEnd = shownRows[i].suggested && end.contains(touch.x, touch.y);
+        gesture.box = gesture.suggestedEnd ? end : row;
+        break;
       }
     }
     gesture.downX = gesture.lastX = touch.x;
@@ -1509,7 +1811,7 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
     gesture.wake = nightShown;
     redraw = true;
   } else if (foodWorking()) {
-    // Devin is working: Cancel counts down like every button (a second touch undoes it); anywhere else, hold to talk.
+    // Dec 16: after the guard, Cancel and Close act immediately. Elsewhere a hold still talks.
     redraw = true;
     if (foodSettling(millis())) {
       gesture.target = Target::Spent;  // the screen just came up: this touch was meant for the one before it
@@ -1558,17 +1860,23 @@ void press(const m5::Touch_Class::touch_detail_t& touch) {
 }
 
 void finishVoice() {
-  const bool forTask = gesture.forTask;
   gesture = {};  // A release after the sample cap belongs to the finished turn.
+  panelPressed = taskPressed = -1;
   redraw = true;
   if (!audio::finishRecording(net::sendPcm)) {
     net::sendTurn("ptt_cancel", turn);
+    micFailure("Recording stopped");
   } else if (net::sendTurn("ptt_end", turn)) {
-    if (choice.active) choice.answeringAt = millis();  // spoken on a decision card
-    if (forTask) taskPick = false;  // the task you said goes to the lab: its card comes next, over the list
-    localThinking = !inConfirm() && state.mood != Mood::Ordered;
-    if (!board.muted) audio::playChime();  // Mute is total silence, the chime too (Codex, Dec 4)
-  }
+    // Dec 16: latch before paint, even when release already retired the finger.
+    if (voice.active() && !inConfirm() && state.mood != Mood::Ordered) {
+      voice.writingAt = millis();
+      if (voice.origin == Origin::Card && choice.active && choice.id == voice.card)
+        choice.answeringAt = voice.writingAt;
+      if (voice.origin == Origin::Task) taskPick = false;
+    }
+    localThinking = voice.writing();
+    if (!board.muted) audio::playChime();
+  } else micFailure("Recording stopped");
 }
 
 void release(uint32_t now) {
@@ -1576,36 +1884,41 @@ void release(uint32_t now) {
   const uint32_t elapsed = now - gesture.downAt;
   const bool wake = gesture.wake;
   const int8_t tappedRow = gesture.row;
-  const bool tappedReply = gesture.reply;
   const bool tappedMenu = gesture.menu;
   const bool tappedRefresh = gesture.refresh && idle::kFoodRefresh.contains(gesture.lastX, gesture.lastY);
   const auto face = gesture.face;
   const bool faceTap = face != ui::FaceTarget::None && !gesture.faceMoved && elapsed < kTapMs &&
                        ui::faceTarget(gesture.downX, gesture.downY) == face;
-  const String pagedCard = gesture.pageCard;
   const bool tappedTalk = gesture.talkTap;
   const String tappedTalkRow = gesture.talkRowKey;
   const String tappedRowKey = gesture.rowKey;
   const bool tappedNewTask = gesture.newTask;
-  const bool tappedEnd = gesture.downX >= ui::kSuggestionTapX;
+  const bool tappedEnd = gesture.suggestedEnd;
+  const bool leftRow = gesture.leftRow;
+  const bool sameCard = choice.active && choice.id == gesture.pageCard && choice.page == gesture.page;
+  const int8_t selected = gesture.option;
   const String tappedTaskAgent = gesture.taskAgent;
   const int dx = gesture.lastX - gesture.downX, dy = gesture.lastY - gesture.downY;
   const bool flick = (dx < 0 ? -dx : dx) > kStillPx && 2 * (dx < 0 ? -dx : dx) > 3 * (dy < 0 ? -dy : dy);
   gesture = {};
   redraw = true;
-  taskPressed = -1;
+  taskPressed = panelPressed = -1;
 
   if (target == Target::Cancel) {
     resetPresentation();
     cancelSent = net::send("cancel");
     Serial.println("[bb] touch cancel");
   } else if (target == Target::Replay) {
-    if (elapsed < kTapMs && canReplayCart()) net::send("tap");
+    if (elapsed < kTapMs && replayShown && canReplayCart()) net::send("tap");
   } else if (target == Target::Voice || target == Target::TapOnly) {
     if (elapsed < kTapMs) {
       if (target == Target::Voice) audio::discardRecording();
       if ((target == Target::TapOnly || net::sendTurn("ptt_cancel", turn)) && !choice.active && rowOpen < 0 && !taskPick)
         net::send("tap");
+      if (target == Target::Voice && !voice.active()) return;
+      if (voice.origin == Origin::Card && voice.card == choice.id) choice.page = voice.page;
+      armedHeader = voice.header;
+      endView();
       if (!tappedTalkRow.isEmpty() && rowOpen >= 0) talkRow = tappedTalkRow, rowOpenedAt = now;  // the chat's talk screen
       if (!tappedTaskAgent.isEmpty() && taskPick) taskTalk = tappedTaskAgent, taskPickedAt = now;  // that agent's talk screen
       if (choice.active && tappedTalk) choice.redo = true;  // a quick tap on a talk button: the talk screen
@@ -1619,17 +1932,18 @@ void release(uint32_t now) {
       finishVoice();
     }
   } else if (target == Target::Page) {
-    if (choice.active && choice.id == pagedCard && ui::textPages > 1) {  // its next page, then the first again
+    if (sameCard && ui::textPages > 1) {  // its next page, then the first again
       choice.page = (choice.page + 1) % ui::textPages;
       if (choice.page == ui::textPages - 1) choice.seenAll = true;  // the end has been seen: Yes may be touched
     }
-  } else if (target == Target::Choose && choice.active && choice.pressed >= 0) {
+  } else if (target == Target::Choose && sameCard && selected >= 0 && choice.pressed == selected) {
     if (!ui::answerFits(choice, choice.pressed, now)) {
       // The deadline came while the finger was down: its undo would end after it, so nothing starts.
     } else if (choice.pressed == ui::kSuggestion) {
       if (choice.suggestionBox.width) choice.countdown.start(ui::kSuggestion, now);
     } else if (choice.instant) {  // a menu: no undo, it acts now
       if (net::sendChoice(choice.id.c_str(), choice.pressed)) choice.sent = choice.pressed;
+      else choice.failed = true;
     } else if (ui::pastOrderRow(choice, choice.pressed)) {
       // A past order goes the way DoorDash records it went (Dec 9); the switch above changes that. Unknown: nothing
       // counts until Pickup or Delivery is touched, so the beaver never guesses where your food goes.
@@ -1667,17 +1981,13 @@ void release(uint32_t now) {
       taskPickedAt = now;
       Serial.println("[bb] new task: agents");
     }
-  } else if (target == Target::Pending && tappedReply) {
-    if (rowOpen >= 0) talkRow = board.rows[rowOpen].key;  // a quick tap on Hold to reply: the talk screen for this chat
-    rowOpenedAt = now;
   } else if (target == Target::Pending && !wake && tappedMenu) {
     net::send("menu");  // the lab answers with a menu card: short commands are buttons, not words
     Serial.println("[bb] header tap: menu");
-  } else if (target == Target::Pending && !wake && tappedRow >= 0 && tappedRow < board.rowCount) {
-    int at = tappedRow;  // the row touched, by its key: the list may have moved since the finger went down
-    for (int i = 0; i < board.rowCount; ++i) {
-      if (!tappedRowKey.isEmpty() && board.rows[i].key == tappedRowKey) at = i;
-    }
+  } else if (target == Target::Pending && !wake && tappedRow >= 0) {
+    if (leftRow) return;
+    const int at = tappedRowKey.isEmpty() ? tappedRow : rowIndex(tappedRowKey);
+    if (at < 0 || at >= board.rowCount) return;  // Dec 16: a vanished key cannot open its old neighbor
     // Later normally brings the question back. Its row's return mark still reaches the panel, even on a crowded card.
     const bool tappedSuggestion = tappedEnd && !ui::rowSuggestion(board.rows[at], at).isEmpty();
     if (!tappedSuggestion && laterCard.active && !board.rows[at].key.isEmpty() && board.rows[at].key == laterCard.key) {
@@ -1685,7 +1995,7 @@ void release(uint32_t now) {
       // buttons wait a moment, like any card that just took the screen (a second tap on the row would land on them).
       choice = laterCard;
       laterCard = {};
-      choice.shownAt = now;
+      choice.shownAt.reset();
       net::sendCard("bring", choice.id.c_str());  // the lab puts it back on top, where answers and speech go
       Serial.println("[bb] card back from later");
     } else {
@@ -1722,7 +2032,11 @@ void hold(const m5::Touch_Class::touch_detail_t& touch, uint32_t now) {
       if (!ui::kHold.contains(touch.x, touch.y)) clearGesture();
       break;
     case Target::Voice:
-      if (!ui::kTalk.contains(touch.x, touch.y)) clearGesture();
+      if (!(gesture.row >= 0 ? gesture.box : ui::kTalk).contains(touch.x, touch.y)) clearGesture();
+      else if (voice.active() && !voice.listening && now - voice.downAt >= kTapMs && audio::recording()) {
+        voice.listening = true;
+        redraw = true;
+      }
       break;
     case Target::Pending: {
       // More than 40 px sideways (and 1.5x the vertical movement) is a swipe; still down after the wait is a
@@ -1752,10 +2066,9 @@ void hold(const m5::Touch_Class::touch_detail_t& touch, uint32_t now) {
         gesture.target = Target::Spent;
         if (!gesture.wake) swipe(dx < 0 ? 1 : -1);
         redraw = true;
-      } else if (gesture.reply && elapsed >= kSwipeWaitMs) {
-        const bool sent = rowOpen >= 0 && net::sendRowTarget(board.rows[rowOpen].key.c_str());
-        gesture.target = Target::Spent;
-        if (sent) startVoice();  // held on Reply: these words are for this chat
+      } else if (gesture.row >= 0 && (gesture.leftRow || !gesture.box.contains(touch.x, touch.y))) {
+        if (!gesture.leftRow) redraw = true;
+        gesture.leftRow = true;
       } else if (gesture.board && gesture.row < 0) {
         // The main board's empty spots and its New task button never listen (Dec 5 design: an accidental long touch
         // must never start a task). Released, it is a tap; a swipe still swipes.
@@ -1765,22 +2078,21 @@ void hold(const m5::Touch_Class::touch_detail_t& touch, uint32_t now) {
         gesture.target = Target::Spent;  // stays inert when the turn cannot start
         // Held on a chat's row: these words are for that chat, as with Hold to reply (round-2 user test, Dec 3: they
         // went to whichever chat had waited longest).
-        if (!gesture.rowKey.isEmpty()) {
-          net::sendRowTarget(gesture.rowKey.c_str());
-        }
-        startVoice();
+        if (gesture.row >= 0) startVoice(Origin::Row, gesture.rowKey);
+        else startVoice();
       }
       break;
     }
     case Target::Choose:
-      if (choice.pressed < 0 || !ui::choiceButton(choice, choice.pressed).contains(touch.x, touch.y)) {
+      if (choice.pressed < 0 || choice.pressed != gesture.option || choice.id != gesture.pageCard ||
+          choice.page != gesture.page || !gesture.box.contains(touch.x, touch.y)) {
         choice.pressed = -1;  // slid off the button: nothing is sent
         clearGesture();
         redraw = true;
       }
       break;
     case Target::Page:  // never a recording, however long; slid off the text, or another card came: no page turn
-      if (!choice.active || choice.id != gesture.pageCard || !ui::pageTextBox(choice).contains(touch.x, touch.y)) {
+      if (!choice.active || choice.id != gesture.pageCard || choice.page != gesture.page || !gesture.box.contains(touch.x, touch.y)) {
         clearGesture();
       }
       break;
@@ -1791,38 +2103,59 @@ void hold(const m5::Touch_Class::touch_detail_t& touch, uint32_t now) {
   }
 }
 
+#ifdef BEAVER_DEV_CONSOLE
+m5::Touch_Class::touch_detail_t synthetic{};
+uint32_t holdDuration = 0;
+#endif
+
 void pollTouch(uint32_t now) {
   // A stall can hide a lift and re-press, so it breaks a confirmation hold.
   if (gesture.target == Target::Hold && now - lastTouchPoll > kMaxConfirmPollGapMs) {
     clearGesture();
   }
   if (cartTimer.index == 0 && now - lastTouchPoll > kMaxUndoPollGapMs) {
-    cartTimer.cancel();
-    cartFor.reset();
-    redraw = true;
+    undoOrder();
     Serial.println("[bb] order undo time interrupted by a stall: hold Order again");
   }
   lastTouchPoll = now;
 
-  if (M5.Touch.getCount() > 1 || M5.Touch.getDetail().isPressed()) {
+  auto touch = M5.Touch.getDetail();
+  bool multiple = M5.Touch.getCount() > 1;
+  bool physical = true;
+#ifdef BEAVER_DEV_CONSOLE
+  // Dec 16: shot can run between polls. A real finger during a scripted hold still cancels it.
+  if (holdDuration && (multiple || touch.isPressed())) {
+    multiple = true;
+    holdDuration = 0;
+  } else if (holdDuration) {
+    physical = false;
+    if (synthetic.state == m5::none) {
+      synthetic.base_msec = now;
+      synthetic.state = m5::touch_begin;
+    } else if (now - synthetic.base_msec < holdDuration) {
+      synthetic.state = m5::touch;
+    } else {
+      synthetic.state = m5::touch_end;
+      holdDuration = 0;
+    }
+    touch = synthetic;
+  }
+#endif
+  if (multiple || touch.isPressed()) {
     lastTouchAt = now;  // the carousel's minute without touch (home view, Night) counts from here
     if (hadTouch) ui::listActivity(now);  // press() counts the first sample, including a console tap
     touchedOnce = true;
   }
-  if (M5.Touch.getCount() > 1) {
-    if (cartTimer.index == 0) {  // a second finger can undo even before the first lifts
-      cartTimer.cancel();
-      redraw = true;
-    }
+  if (multiple) {
+    if (cartTimer.index == 0) undoOrder();  // a second finger can undo even before the first lifts
     ui::activity(now);
     hadTouch = true;
     clearGesture();
     return;
   }
-  const auto& touch = M5.Touch.getDetail();
   if (touch.isPressed()) {
     ui::activity(now);
-    if (!hadTouch && touch.wasPressed()) press(touch);
+    if (!hadTouch && touch.wasPressed()) press(touch, physical);
     hadTouch = true;
     if (gesture.target != Target::None && gesture.finger != touch.id) clearGesture();
     hold(touch, now);
@@ -1841,13 +2174,21 @@ void setup() {
   // for a reader, and the loop stalled for seconds (6.5 s seen): a beaver that looked frozen. Unread lines are dropped.
   Serial.setTxTimeoutMs(0);
 #ifdef BEAVER_DEV_CONSOLE
+  console::hold = [](int x, int y, uint32_t ms) {
+    if (hadTouch || holdDuration) return;
+    synthetic = {};
+    synthetic.x = synthetic.base_x = x;
+    synthetic.y = synthetic.base_y = y;
+    holdDuration = ms;
+  };
   console::tap = [](int x, int y) {  // the console's "tap X Y": a quick touch there, for the lab's screenshots
+    if (hadTouch || holdDuration) return;
     if (ui::demo) ui::markTap(x, y);  // a filmed demo: the ring shows where the scripted finger touched
     m5::Touch_Class::touch_detail_t touch{};
     touch.x = touch.base_x = x;
     touch.y = touch.base_y = y;
     touch.base_msec = millis();  // when it went down: released at once, it is a tap
-    press(touch);
+    press(touch, false);
     release(millis());
   };
 #endif
@@ -1907,7 +2248,10 @@ void loop() {
 
   M5.update();
   pollTouch(M5.getUpdateMsec());
-  if (!cancelTurnPending && !audio::pollRecording(net::sendPcm)) clearGesture();
+  if (!cancelTurnPending && !audio::pollRecording(net::sendPcm)) {
+    clearGesture();
+    micFailure("Recording stopped");
+  }
   if (cancelTurnPending) {
     cancelTurnPending = false;
     audio::discardRecording();
