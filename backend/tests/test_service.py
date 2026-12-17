@@ -90,6 +90,36 @@ def test_away_mode_uses_lan_gates_and_demo_always_replays(monkeypatch, capsys, t
             assert any("away mode" in line and key in line for line in lines)
 
 
+@pytest.mark.parametrize("setting", [None, "off", "replay", "live"])
+def test_devindash_starts_only_when_it_is_set(monkeypatch, tmp_path, setting):
+    """Sahar, Dec 17: no food screens for someone who never connected Devin and DoorDash, so an unset DEVINDASH is off.
+    The simulation (replay) and the real bot (live) still start when they are asked for."""
+    monkeypatch.setattr(sys, "argv", ["watch_serve.py"])
+    monkeypatch.setattr(watch_serve, "LAB", tmp_path)
+    monkeypatch.setattr(watch_serve, "ensure_secret", lambda path: SECRET)
+    monkeypatch.setattr(watch_serve, "SaySpeaker", Mock())
+    monkeypatch.setattr(watch_serve, "start_devindash", Mock(return_value="ws://unused"))
+    monkeypatch.setattr(watch_serve, "create_watch_app", Mock())
+    monkeypatch.setattr(watch_serve.uvicorn, "run", Mock())
+    monkeypatch.setattr(os, "umask", Mock())
+    monkeypatch.setenv("HOST", "127.0.0.1")
+    for key in ("DEVIN_API_KEY", "OPENAI_API_KEY", "DEVINDASH_REAL_ORDERS", "BEAVER_APPROVALS", "BEAVER_TASKS"):
+        monkeypatch.delenv(key, raising=False)
+    if setting is None:
+        monkeypatch.delenv("DEVINDASH", raising=False)
+    else:
+        monkeypatch.setenv("DEVINDASH", setting)
+
+    watch_serve.main()
+    url = watch_serve.create_watch_app.call_args.kwargs["devindash_url"]
+    if setting in ("replay", "live"):
+        watch_serve.start_devindash.assert_called_once_with(setting, SECRET)
+        assert url == "ws://unused"
+    else:
+        watch_serve.start_devindash.assert_not_called()
+        assert url is None
+
+
 def test_udp_discovery_limits_replies_across_private_and_link_local_senders(monkeypatch):
     probe = b"busy-beaver?"
     allowed = ["10.1.1.1", "172.16.0.1", "172.31.0.1", "192.168.0.1", "169.254.1.2"]

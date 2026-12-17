@@ -47,7 +47,7 @@ Prefer to do it by hand? Follow [the setup guide](docs/setup.md).
 - **Fed** fills as agents use tokens and drains when idle.
 - Answer **Yes** or **No**. **Later** sets the question aside.
 - Hold **Reply** or a session row and speak. Review the draft, then **Send**, **Redo** or **Delete**.
-- Swipe left for **Usage** and **DevinDash**. Swipe down for sound and volume.
+- Swipe left for **Usage**, and for **DevinDash** once you connect it. Swipe down for sound and volume.
 
 ## Safety
 

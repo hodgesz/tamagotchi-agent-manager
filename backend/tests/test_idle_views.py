@@ -323,7 +323,7 @@ def test_the_app_sends_idle_screens_to_a_lab_beaver_with_github_and_the_last_ord
                       + json.dumps({"kind": "confirm", "dry_run": True}) + "\n")
     github = FakeGitHub()
     app = create_watch_app(SECRET, usage_file=None, speaker=WavSpeaker(tmp_path), card_seconds=60, clock=lambda: clock["now"],
-                           github=github, orders_file=orders, meal_nudge=False)
+                           github=github, orders_file=orders, meal_nudge=False, devindash_url="ws://127.0.0.1:1/ws")
     with TestClient(app) as client:
         assert github.on_change is not None  # the lifespan started GitHub's reader
         clock["now"] += 200  # two quiet minutes after the lab started
@@ -339,3 +339,26 @@ def test_the_app_sends_idle_screens_to_a_lab_beaver_with_github_and_the_last_ord
             client.portal.call(github.on_change)  # GitHub read something new: the screen goes out again
             assert beaver.receive_json()["type"] == "state"
             assert beaver.receive_json()["idle"]["queue"]["footer"] == "12 open PRs - 1 to review"
+
+
+def test_a_beaver_without_devindash_shows_no_food_page_lunch_row_or_devindash_tile(tmp_path, monkeypatch):
+    """Sahar, Dec 17: someone who never connected Devin and DoorDash sees nothing about food, even at mealtime."""
+    import beaver_mood
+
+    monkeypatch.setattr(beaver_mood, "meals", lambda: [("Lunch", 0, 24 * 60)])  # mealtime all day
+    app = create_watch_app(SECRET, usage_file=None, speaker=WavSpeaker(tmp_path), card_seconds=60, transcripts=None,
+                           codex_index=None)
+
+    def next_of(dev, kind):
+        while True:
+            frame = dev.receive()
+            if frame.get("text") and json.loads(frame["text"]).get("type") == kind:
+                return json.loads(frame["text"])
+
+    with TestClient(app) as client, client.websocket_connect(f"/ws?token={SECRET}") as dev:
+        dev.send_json({"type": "hello", "stream": True, "board": True})
+        board = next_of(dev, "board")
+        assert "hungry" not in board["idle"]["order"] and board["idle"]["hungry"] is None
+        assert not board.get("beaver", {}).get("lunch")
+        dev.send_json({"type": "menu"})
+        assert next_of(dev, "choice")["options"] == ["Home", "Sound: Talk", "Volume: High", "Usage"]

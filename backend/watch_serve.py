@@ -442,8 +442,11 @@ def create_watch_app(
     first_use = FirstUse(state_file.with_name("food_seen") if state_file is not None else None)
     # The real DevinDash only: what Devin last read from DoorDash (your past orders, or that it was signed out).
     doordash = DoorDashMemory(doordash_file) if doordash_file is not None else None
+    # Food (the DevinDash page, its control-center tile, the Lunch row, food by voice) only when DevinDash runs: a beaver
+    # whose owner never connected Devin and DoorDash shows none of it (Sahar, Dec 17).
+    food = devindash_url is not None
     idle = IdleFeed(clock=clock, agent_day=agent_day, github=github, orders_file=orders_file, meal_nudge=meal_nudge, v1=v1,
-                    first_use=first_use, doordash=doordash)
+                    first_use=first_use, doordash=doordash, food=food)
 
     # Devin this month (devin_usage.py), read only by the real lab: tests and the demo never list sessions for it.
     devin_usage = DevinUsage(devin_client) if refresh_usage and devin_client is not None and not demo else None
@@ -462,7 +465,7 @@ def create_watch_app(
 
     def meal_row() -> str | bool:
         """The big face's Lunch row: DevinDash's own flow, recommending a meal at mealtimes (Dec 15)."""
-        return (lunch_label(time.localtime(clock()), usual_place()) or False) if devindash_url is not None else False
+        return (lunch_label(time.localtime(clock()), usual_place()) or False) if food else False
     chimes = {"done": 0, "you": 0}  # chime only: the beaver plays one when its count goes up (like the cache beep)
 
     async def on_chime(state: str) -> None:
@@ -1208,7 +1211,8 @@ def create_watch_app(
         # stays on screen after it, the same card refreshed in place (Sahar, Dec 15: it went back to the last screen),
         # and closes on a touch outside. Home (Sahar, Dec 15), first and top left: the beaver's own screen.
         def labels() -> list[str]:
-            return ["Home", SOUND_LABELS[watcher.sound], VOLUME_LABELS[watcher.volume], "Usage", "DevinDash"]
+            tiles = ["Home", SOUND_LABELS[watcher.sound], VOLUME_LABELS[watcher.volume], "Usage"]
+            return tiles + ["DevinDash"] if food else tiles
 
         async def again(answer: str) -> list[str] | None:
             # The sound and volume tiles act and stay; Home, Usage and DevinDash go somewhere (Dec 15).
@@ -1988,8 +1992,9 @@ def main() -> None:
         f"Devin: {'answers on' if devin_answers else 'read-only'}, {len(devin_exclude)} session(s) never tracked (DevinDash Bot).",
         flush=True,
     )
-    # DevinDash as a module: replay by default (no Devin, no DoorDash); "live" uses the real Bot, still in dry run.
-    dash_mode = "replay" if args.demo else os.getenv("DEVINDASH", "replay").lower()
+    # DevinDash as a module: off by default (Dec 17: no food screens for someone who never connected Devin and DoorDash);
+    # "live" uses the real Bot, still in dry run; "replay" (and the demo) simulates it with no Devin and no DoorDash.
+    dash_mode = "replay" if args.demo else os.getenv("DEVINDASH", "off").lower()
     devindash_url = start_devindash(dash_mode, secret) if dash_mode in ("replay", "live") else None
     transcripts = Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser() / "projects"
     codex_home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex").expanduser()

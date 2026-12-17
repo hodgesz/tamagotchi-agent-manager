@@ -332,12 +332,14 @@ def night_view(busy: int, usage: dict | None, now: float, local: Callable = time
 
 def idle_board(snapshot: dict, *, now: float, local: Callable = time.localtime, hours: list[int] | None = None,
                github: dict | None = None, codex_windows: list[dict] | None = None, last_order: dict | None = None,
-               meal_nudge: bool = True, started: float | None = None, v1: bool = False, food_first: bool = True,
-               food_signed_out: bool = False, food_recent: list | None = None, food_stale: bool = False) -> dict:
+               meal_nudge: bool = True, started: float | None = None, v1: bool = False, food: bool = True,
+               food_first: bool = True, food_signed_out: bool = False, food_recent: list | None = None,
+               food_stale: bool = False) -> dict:
     """The board's "idle" field (see the board contract): the carousel's views, which one is home, and when Night may show.
 
     hours: agent_day.AgentDay.hours(); github: github_watch.GitHubWatch.view(); codex_windows: codex_limits.CodexLimits.view();
     last_order: last_cart(); started: when the lab started, which counts as a change for the quiet time.
+    food: DevinDash is set up, so Hungry (the food page) is one of the views; without it there is no food page.
     """
     lt = local(now)
     sessions = snapshot.get("sessions") or []
@@ -354,7 +356,7 @@ def idle_board(snapshot: dict, *, now: float, local: Callable = time.localtime, 
         "limits": limits_view(snapshot.get("usage"), codex_windows, now, local, snapshot.get("devin_usage")),
         "queue": _queue(github.get("queue")),
         "dam": _dam(github.get("dam")),
-        "hungry": hungry_view(busy, last_order, lt, food_first, food_signed_out, food_recent, food_stale),
+        "hungry": hungry_view(busy, last_order, lt, food_first, food_signed_out, food_recent, food_stale) if food else None,
     }
     order = [name for name in ORDER if views[name] and (not v1 or name in V1_PAGES)]
     if v1:  # v1: the board is the main screen at all times; swipe to Limits and Food; no Night
@@ -389,7 +391,7 @@ class IdleFeed:
 
     def __init__(self, *, clock: Callable[[], float] = time.time, agent_day=None, github=None,
                  orders_file: Path | None = None, meal_nudge: bool = True, local: Callable = time.localtime,
-                 v1: bool = False, first_use=None, doordash=None):
+                 v1: bool = False, first_use=None, doordash=None, food: bool = True):
         self._first_use = first_use  # food_options.FirstUse: the food page explains itself until the first use
         # food_options.DoorDashMemory (live DevinDash): the real orders Devin read replace the lab's own log of carts,
         # which holds demo and test carts (Dec 4: the page showed an order that was not yours).
@@ -399,6 +401,7 @@ class IdleFeed:
         self._orders = OrderLog(orders_file)
         self._meal_nudge = meal_nudge
         self._v1 = v1
+        self._food = food  # DevinDash is set up: without it the carousel has no food page
         self._started = clock()
         self._sent: tuple | None = None
 
@@ -410,7 +413,7 @@ class IdleFeed:
             snapshot, now=now, local=self._local, hours=hours() if hours else None,
             github=self._github.view() if self._github is not None else None, codex_windows=codex_windows,
             last_order=self._doordash.last_cart() if self._doordash is not None else self._orders.latest(),
-            meal_nudge=self._meal_nudge, started=self._started, v1=self._v1,
+            meal_nudge=self._meal_nudge, started=self._started, v1=self._v1, food=self._food,
             food_first=self._first_use is None or self._first_use.first,
             food_signed_out=food.get("signed_out", False), food_recent=food.get("orders"),
             food_stale=food.get("stale", True),

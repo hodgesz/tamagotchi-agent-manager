@@ -101,7 +101,8 @@ instead of `wifi add`. Add `--port /dev/cu.usbmodemXXXX` if needed. Reopen the m
 
 ## 5. DevinDash (optional)
 
-DevinDash reorders DoorDash meals. The default `DEVINDASH=replay` simulates orders without Devin or DoorDash.
+DevinDash reorders DoorDash meals. It is off by default, and the beaver shows no food page, Lunch row or DevinDash
+tile until you set `DEVINDASH=live`. `DEVINDASH=replay` simulates orders without Devin or DoorDash.
 
 Connect DoorDash to your DevinDash bot. Tell it never to check out without explicit confirmation,
 even during dry runs. Set the Devin credentials from step 3 and `DEVIN_BOT_SESSION_ID`.

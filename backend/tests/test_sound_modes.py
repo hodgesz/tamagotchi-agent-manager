@@ -95,10 +95,10 @@ def test_the_control_center_stays_open_on_the_sound_tile_and_home_goes_to_the_be
         dev.send_json({"type": "hello", "stream": True, "board": True})
         dev.send_json({"type": "menu"})
         menu = next_of(dev, "choice")
-        assert menu["options"] == ["Home", "Sound: Talk", "Volume: High", "Usage", "DevinDash"]
+        assert menu["options"] == ["Home", "Sound: Talk", "Volume: High", "Usage"]
         dev.send_json({"type": "choose", "id": menu["id"], "index": 1})
         again = next_of(dev, "choice")  # the same card, refreshed in place: it never closes in between
-        assert again["id"] == menu["id"] and again["options"] == ["Home", "Sound: Chime", "Volume: High", "Usage", "DevinDash"]
+        assert again["id"] == menu["id"] and again["options"] == ["Home", "Sound: Chime", "Volume: High", "Usage"]
         assert app.state.watcher.sound == "chime"
         dev.send_json({"type": "choose", "id": again["id"], "index": 0})
         assert next_of(dev, "goto") == {"type": "goto", "view": "home"}
