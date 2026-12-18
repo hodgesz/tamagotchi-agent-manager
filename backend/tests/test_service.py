@@ -120,6 +120,34 @@ def test_devindash_starts_only_when_it_is_set(monkeypatch, tmp_path, setting):
         assert url is None
 
 
+@pytest.mark.parametrize(("setting", "on"), [(None, True), ("true", True), ("false", False)])
+def test_answering_from_the_beaver_is_on_from_the_first_run_on_the_wifi(monkeypatch, capsys, tmp_path, setting, on):
+    """Sahar, Dec 17: a tap on the beaver answers a permission request and a Devin question without any setting, on the
+    Wi-Fi the device has to use. BEAVER_APPROVALS=false and ALLOW_DEVIN_ANSWERS=false turn each off. Away mode keeps
+    its own gate (the test above)."""
+    monkeypatch.setattr(sys, "argv", ["watch_serve.py"])
+    monkeypatch.setattr(watch_serve, "LAB", tmp_path)
+    monkeypatch.setattr(watch_serve, "ensure_secret", lambda path: SECRET)
+    monkeypatch.setattr(watch_serve, "SaySpeaker", Mock())
+    monkeypatch.setattr(watch_serve, "start_devindash", Mock(return_value="ws://unused"))
+    monkeypatch.setattr(watch_serve, "create_watch_app", Mock())
+    monkeypatch.setattr(watch_serve.uvicorn, "run", Mock())
+    monkeypatch.setattr(os, "umask", Mock())
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    for key in ("DEVIN_API_KEY", "OPENAI_API_KEY", "DEVINDASH", "BEAVER_TASKS", "BEAVER_REMOTE_HOST", "BEAVER_APPROVALS_LAN"):
+        monkeypatch.delenv(key, raising=False)
+    for key in ("BEAVER_APPROVALS", "ALLOW_DEVIN_ANSWERS"):
+        if setting is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, setting)
+
+    watch_serve.main()
+    settings = watch_serve.create_watch_app.call_args.kwargs
+    assert settings["approvals"] is on and settings["devin_answers"] is on
+    assert ("Approvals from the beaver: on" in capsys.readouterr().out) is on
+
+
 def test_udp_discovery_limits_replies_across_private_and_link_local_senders(monkeypatch):
     probe = b"busy-beaver?"
     allowed = ["10.1.1.1", "172.16.0.1", "172.31.0.1", "192.168.0.1", "169.254.1.2"]

@@ -1191,6 +1191,54 @@ def test_at_the_mac_a_permission_request_goes_to_its_own_dialog_at_once_and_is_s
             assert "alpha" in said[0].lower(), said  # the one at the Mac is spoken too
 
 
+def test_at_the_mac_a_connected_beaver_shows_the_permission_card_for_a_short_while(tmp_path, monkeypatch):
+    """Sahar, Dec 17: deep in one chat, another asks for a permission. With a beaver connected its card shows at the
+    Mac too, so one tap answers without leaving the chat. It stays AT_MAC_CARD_SECONDS, not the whole approvals wait,
+    then the Mac's own dialog has it, with no "Time ran out" notice (the dialog is in front of you)."""
+    import threading
+    import time as clock
+
+    import watch_serve
+
+    monkeypatch.setattr(watch_serve, "AT_MAC_CARD_SECONDS", 2.0)
+    app = create_watch_app(SECRET, usage_file=None, speaker=WavSpeaker(tmp_path), card_seconds=60, approvals=True,
+                           approval_seconds=30, smart_silence=True, idle_seconds=lambda: 5.0)
+    ask = {"session_id": "s1", "cwd": "/tmp/app", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+           "tool_input": {"command": "git status"}}
+
+    def next_choice(dev):
+        while True:
+            frame = dev.receive()
+            if frame.get("text") and json.loads(frame["text"]).get("type") == "choice":
+                return json.loads(frame["text"])
+
+    def post(results):
+        thread = threading.Thread(target=lambda: results.append(
+            client.post("/hook/claude/permission", json=ask, headers={"X-Beaver-Token": SECRET})))
+        thread.start()
+        return thread
+
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?token={SECRET}") as dev:
+            dev.send_json({"type": "hello", "stream": True, "board": True})
+            results = []
+            thread = post(results)
+            card = next_choice(dev)
+            assert card["options"] == ["Yes", "No"] and 0 < card["left_ms"] <= 2000, card  # the short clock, not 30 s
+            dev.send_json({"type": "choose", "id": card["id"], "index": 0})  # Yes, inside the window
+            thread.join(5)
+            assert results[0].json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+            assert next_choice(dev)["id"] is None
+            results, started = [], clock.monotonic()
+            thread = post(results)
+            assert next_choice(dev)["options"] == ["Yes", "No"]
+            assert next_choice(dev)["id"] is None  # nobody tapped: the card goes after the short wait
+            thread.join(5)
+            assert results[0].content == b"" and clock.monotonic() - started < 6  # the Mac's own dialog has it
+            dev.send_json({"type": "menu"})
+            assert next_choice(dev).get("title") == "Control center"  # no "Time ran out" notice came first
+
+
 def test_a_request_shows_everything_it_would_do_on_the_beaver():
     from approvals import SCREEN_CHARS, screen_text
 
@@ -1310,12 +1358,20 @@ def test_hook_installers_preserve_other_commands_and_remove_their_own(tmp_path):
     original_hooks = {"SessionStart": [{"hooks": [{"type": "command", "command": "unrelated"}]}]}
     settings.write_text(json.dumps({"hooks": original_hooks, "example": True}))
     claude = [sys.executable, str(scripts / "install_claude_hooks.py"), "--settings", str(settings)]
-    subprocess.run([*claude, "--answers"], check=True, capture_output=True)
+    subprocess.run([*claude, "--answers"], check=True, capture_output=True)  # the old opt-in flag is still accepted
     assert len(json.loads(settings.read_text())["hooks"]["SessionStart"]) == 2
     subprocess.run(claude, check=True, capture_output=True)
     installed = json.loads(settings.read_text())["hooks"]
+    # Sahar, Dec 17: answering from the beaver works from the first run, so both blocking hooks are the default.
     stop, = installed["Stop"]
-    assert stop["hooks"][0]["command"].endswith("claude_hook.sh")
+    assert stop["hooks"][0]["command"].endswith("claude_stop_hook.sh") and "async" not in stop["hooks"][0]
+    ask, = installed["PermissionRequest"]
+    assert ask["matcher"] == "*" and ask["hooks"][0]["command"].endswith("claude_permission_hook.sh")
+    subprocess.run([*claude, "--no-answers", "--no-approvals"], check=True, capture_output=True)
+    installed = json.loads(settings.read_text())["hooks"]
+    for event in ("Stop", "PermissionRequest"):
+        only, = installed[event]
+        assert only["hooks"][0]["command"].endswith("claude_hook.sh") and only["hooks"][0]["async"] is True
     failure, = installed["PostToolUseFailure"]  # a helper's failed command and a helper's end clear its wait
     assert failure["matcher"] == "*" and installed["SubagentStop"][0]["hooks"][0]["async"] is True
     subprocess.run([*claude, "--remove"], check=True, capture_output=True)

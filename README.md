@@ -64,11 +64,13 @@ Then show me the hooks section.
 
 ## Safety
 
-Busy Beaver acts on your Mac, so it starts locked down.
+Busy Beaver acts on your Mac, so what it can do is limited.
 
 - Only the device's socket is reachable from your network, and only with your secret. Use a Wi-Fi you trust: messages
   are signed, not encrypted.
-- Approving permissions, starting tasks and real food orders are off until you turn them on.
+- A tap on the device can approve a permission request and answer a question. In away mode approvals are off until
+  you turn them on.
+- Starting tasks and real food orders are off until you turn them on.
 - If you lose the device, change `BEAVER_SECRET` and the passwords of the Wi-Fi networks it knew.
 
 The details are in [Security](docs/setup.md#7-security).

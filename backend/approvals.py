@@ -149,11 +149,12 @@ class Pending:
     voice_ok: bool = True
     screen: str = ""  # screen_text(): what the beaver shows
     timed_out: bool = False  # the deadline passed with no answer (not one answered on the Mac, or dropped)
+    wait: float | None = None  # its own, shorter time on the beaver (you are at the Mac); None: the gate's wait
 
     def expires_at(self, wait_seconds: float) -> float:
         """When the Mac's own dialog takes it over, on the clock `created` came from: the one deadline every screen
         counts down to."""
-        return self.created + wait_seconds
+        return self.created + (wait_seconds if self.wait is None else min(self.wait, wait_seconds))
 
 
 class Approvals:
@@ -185,12 +186,12 @@ class Approvals:
         if p is None:
             return None
         return {"id": p.id, "session": p.session, "what": p.what, "full": p.full, "voice_ok": p.voice_ok,
-                "count": len(self._pending), "expires": p.created + self._wait}
+                "count": len(self._pending), "expires": p.expires_at(self._wait)}
 
-    def open(self, session: str, tool: object, tool_input: object, cwd: str = "") -> Pending:
+    def open(self, session: str, tool: object, tool_input: object, cwd: str = "", wait: float | None = None) -> Pending:
         p = Pending(str(next(self._ids)), session, describe(tool, tool_input, cwd), self._clock(),
                     asyncio.get_running_loop().create_future(), full_text(tool, tool_input),
-                    speakable(tool, tool_input, cwd), screen_text(tool, tool_input, cwd))
+                    speakable(tool, tool_input, cwd), screen_text(tool, tool_input, cwd), wait=wait)
         self._pending[p.id] = p
         return p
 

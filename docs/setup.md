@@ -57,8 +57,10 @@ The service finds recent local Claude Code and Codex sessions.
 python3 scripts/install_claude_hooks.py
 ```
 
-Add `--answers` to let Claude wait for your reply when a turn ends with a question.
-For permission requests, add `--approvals` and set `BEAVER_APPROVALS=true`.
+The device can then answer permission requests and questions: Claude Code waits about 35 seconds for your tap
+on a permission request and up to 75 seconds when a turn ends with a question, then shows its own dialog.
+While you are using the Mac (keyboard or mouse in the last 30 seconds), a permission card stays 10 seconds.
+Add `--no-approvals` or `--no-answers` to leave either out. `BEAVER_APPROVALS=false` turns approvals off in the service.
 See [Security](#7-security) for network access. Start or resume a session to load the hooks.
 
 **Codex.** Run the first command for turn notifications and the second for replies.
@@ -76,7 +78,7 @@ Accessibility. If delivery fails, check the chat before pasting the copied reply
 
 **Devin.** Set `DEVIN_API_KEY` and `DEVIN_ORG_ID` to follow active sessions in your organization.
 The board skips the configured DevinDash bot and its cart sessions.
-`ALLOW_DEVIN_ANSWERS=true` enables replies, which can resume paid work.
+Replies from the device can resume paid work. `ALLOW_DEVIN_ANSWERS=false` makes Devin read-only.
 
 ## 4. Put the device on Wi-Fi
 
@@ -133,8 +135,10 @@ The service keeps your Mac awake only on external power.
 Watcher, the simulator, hooks and speech files stay on your Mac.
 Use trusted Wi-Fi. Local device messages are signed but unencrypted. Others can read agent questions and commands.
 
-**Permissions.** Beyond your Mac, including away mode, approvals stay off unless you also set
-`BEAVER_APPROVALS_LAN=true`. Voice tasks likewise need `BEAVER_TASKS_LAN=true`.
+**Permissions.** The device can approve a permission request on your Mac and on your Wi-Fi, with a tap and only
+when the whole request fits on its screen. Set `BEAVER_APPROVALS=false` to keep approvals on the Mac.
+In away mode approvals stay off unless you also set `BEAVER_APPROVALS_LAN=true`.
+Voice tasks beyond your Mac need `BEAVER_TASKS_LAN=true`.
 
 **USB.** Connect only to trusted computers. They can change settings without a password, read storage or replace firmware.
 

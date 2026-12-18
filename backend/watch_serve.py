@@ -383,6 +383,7 @@ ANSWER_SECONDS = max(10.0, min(75.0, STOP_HOOK_SECONDS - 15))  # a chat that end
 ASK_ANSWER_SECONDS = max(10.0, min(100.0, PERMISSION_HOOK_SECONDS - 8))  # the question tool (permission hook)
 SHORT_TURN_SECONDS = 60.0  # smart silence: a turn this short ends while you are still looking
 AT_MAC_SECONDS = 30.0      # smart silence: keyboard or mouse used this recently means you are at the Mac
+AT_MAC_CARD_SECONDS = 10.0  # at the Mac a permission card stays this long on the beaver, then the Mac's dialog shows
 
 
 def create_watch_app(
@@ -975,9 +976,10 @@ def create_watch_app(
         payload, nonce = await hook_payload(request)
         sid = payload.get("session_id")
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-        if gate.enabled and at_mac():
-            # You are at the Mac: its own dialog at once, for a question as for a permission (Codex, Dec 4). The row
-            # still turns orange.
+        near = gate.enabled and at_mac()
+        if near and (payload.get("tool_name") == "AskUserQuestion" or not device.has_boards()):
+            # You are at the Mac: its own dialog at once for a question (Codex, Dec 4), and for a permission when no
+            # beaver can show its card. The row still turns orange.
             await claude.handle(payload)
             return Response(status_code=200)
         if (payload.get("tool_name") == "AskUserQuestion" and isinstance(sid, str) and sid
@@ -1011,7 +1013,10 @@ def create_watch_app(
             await claude.handle(payload)
             return Response(status_code=200)
         cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
-        pending = gate.open(sid, payload.get("tool_name"), payload.get("tool_input"), cwd)
+        # At the Mac with a beaver connected (Sahar, Dec 17: deep in one chat, a tap answers another without leaving
+        # it): the card shows for AT_MAC_CARD_SECONDS, not the whole wait, then the Mac's own dialog has it.
+        pending = gate.open(sid, payload.get("tool_name"), payload.get("tool_input"), cwd,
+                            wait=AT_MAC_CARD_SECONDS if near else None)
         try:
             if task_manager is not None:
                 await task_manager.permission_arrived()  # a task card goes, before the request is read out
@@ -1038,7 +1043,9 @@ def create_watch_app(
         if task_manager is not None:
             await task_manager.offer()  # a yes card that waited behind the request
         if decision == "ask":
-            if pending.timed_out:  # nobody answered in time (not one answered on the Mac): the beaver says so
+            # Nobody answered in time (not one answered on the Mac): the beaver says so. Not after the short wait at
+            # the Mac, where its dialog is in front of you.
+            if pending.timed_out and pending.wait is None:
                 notice = asyncio.create_task(time_ran_out(sid, card))
                 background.add(notice)
                 notice.add_done_callback(background.discard)
@@ -1969,14 +1976,17 @@ def main() -> None:
             suggester = ReplySuggester(client, model=os.getenv("BEAVER_SUGGEST_MODEL") or SUGGEST_MODEL)
     # Starting a real Devin session costs money, so voice dispatch stays off unless asked for.
     allow_dispatch = args.demo or os.getenv("ALLOW_DISPATCH", "").lower() == "true"
-    # Real Devin sessions are read-only from the beaver unless asked for; the demo's scripted ones can be answered.
-    devin_answers = args.demo or os.getenv("ALLOW_DEVIN_ANSWERS", "").lower() == "true"
+    # Devin's questions can be answered from the beaver unless ALLOW_DEVIN_ANSWERS=false (Sahar, Dec 17: answering
+    # with a tap works from the first run). A reply can resume paid work, and it is always your own tap or words.
+    devin_answers = args.demo or os.getenv("ALLOW_DEVIN_ANSWERS", "true").strip().lower() != "false"
     devin_exclude = frozenset(os.getenv("DEVIN_BOT_SESSION_ID", "").split(",")) - {""}
-    # Approving Claude Code permission requests from the beaver: off unless asked for.
-    approvals = os.getenv("BEAVER_APPROVALS", "").lower() == "true"
-    reason = beyond_this_mac(host)
-    if approvals and reason and os.getenv("BEAVER_APPROVALS_LAN", "").lower() != "true":
-        print(f"Approvals are off because {reason}. Set BEAVER_APPROVALS_LAN=true only on a trusted network.", flush=True)
+    # Approving Claude Code permission requests from the beaver: on unless BEAVER_APPROVALS=false (Sahar, Dec 17: a
+    # tap on Yes works from the first run, on this Mac and on your own Wi-Fi, where the device has to be). Away mode
+    # puts the device's socket on a public address, so there approvals still need BEAVER_APPROVALS_LAN=true.
+    approvals = os.getenv("BEAVER_APPROVALS", "true").strip().lower() != "false"
+    if approvals and os.getenv("BEAVER_REMOTE_HOST") and os.getenv("BEAVER_APPROVALS_LAN", "").lower() != "true":
+        print("Approvals are off because away mode is on. Set BEAVER_APPROVALS_LAN=true only if you want approvals "
+              "from anywhere.", flush=True)
         approvals = False
     approval_seconds = float(os.getenv("BEAVER_APPROVAL_SECONDS", str(WAIT_SECONDS)))
 
