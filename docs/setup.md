@@ -2,6 +2,17 @@
 
 The whole setup, step by step. [What you need](../README.md#what-you-need) and what the device does are in the README.
 
+## Desktop beaver
+
+On a Mac with Xcode Command Line Tools, start at step 2 and use `./run.sh desktop` in place of `./run.sh`.
+If the service is already running, use `./run.sh window`. Install the hooks in step 3. With them, a question
+is answered from the card without pasting or Accessibility access (not with `--no-answers`).
+Click the pill to see chats and choose Talk, Chime (default) or Silent for this window.
+
+Click a card or row to open the Claude Code extension tab in Cursor or VS Code, the Codex app thread or the
+Devin page. For Claude Code or Codex CLI in Terminal or iTerm2, macOS asks for permission the first time
+to select the exact tab. Ghostty, Warp and editor terminals only bring the app to the front.
+
 ## 1. Flash the firmware
 
 Connect the device by USB. Replace `/dev/cu.usbmodemXXXX` with its port from `ls /dev/cu.usbmodem*`.

@@ -1,0 +1,147 @@
+:root {
+  --text: #f6f6f0;
+  --muted: #9dafac;
+  --mint: #91e5cf;
+  --amber: #ffbc69;
+  --border: #2a3b3e;
+  font: 13px -apple-system, system-ui, sans-serif;
+  color: var(--text);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; overflow: hidden; -webkit-user-select: none; user-select: none; }
+button, input { font: inherit; color: inherit; }
+button {
+  appearance: none;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 8px;
+}
+button:disabled { cursor: default; opacity: 1; }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: -2px; }
+button:enabled:active { filter: brightness(1.25); }
+.truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.logo { width: 14px; height: 14px; border-radius: 3px; }
+.working { color: var(--muted); }
+.finished { color: #79deb2; }
+.waiting, .error { color: var(--amber); }
+
+#widget {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  width: max-content;
+}
+#pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px 0 4px;
+  border-radius: 17px;
+  border: 1px solid var(--border);
+  background: rgba(7, 16, 18, 0.86);
+  font-weight: 600;
+  color: #e8eeec;
+  white-space: nowrap;
+}
+#pill.needs { color: var(--amber); }
+#pill.needs::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: var(--amber);
+  border-radius: 50%;
+}
+.face {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #9fdce3;
+}
+.face img {
+  position: absolute;
+  left: -35px;
+  top: -4px;
+  width: 93px;
+  image-rendering: pixelated;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: 252px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(7, 16, 18, 0.94);
+}
+#card { position: relative; padding: 10px; gap: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  #card { animation: rise .2s ease-out; }
+  @keyframes rise { from { transform: translateY(6px); opacity: .5; } }
+}
+header, #reply, #options, #sound { display: flex; align-items: center; gap: 6px; }
+header { font-size: 12px; color: #bcd0cc; }
+#chip { font-weight: 600; }
+#queued { margin-left: auto; color: var(--muted); font-size: 11px; }
+#close {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  border-radius: 50%;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--muted);
+}
+#open { display: flex; flex-direction: column; gap: 1px; text-align: left; }
+#card.status #open::after { content: ""; position: absolute; inset: 0; }
+#title { max-width: 100%; font-size: 14px; font-weight: 600; }
+#detail { max-width: 100%; font-size: 12px; overflow-wrap: anywhere; }
+#project { max-width: 100%; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+#question { line-height: 1.35; overflow-wrap: anywhere; white-space: pre-wrap; overflow: auto; max-height: 260px; }
+#options { flex-wrap: wrap; }
+#options button, #sound button {
+  flex: 1 1 42%;
+  background: #28383c;
+  min-height: 32px;
+  padding: 5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+#options button:first-child, #sound button[aria-pressed="true"] { background: #203e3c; color: var(--mint); }
+#options button:disabled { opacity: .45; }
+#answer {
+  flex: 1;
+  min-width: 0;
+  -webkit-user-select: text;
+  user-select: text;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid #385054;
+  background: #142124;
+  padding: 0 10px;
+}
+#answer::placeholder { color: var(--muted); }
+#reply button { height: 32px; padding: 0 12px; background: var(--mint); color: #071012; font-weight: 600; }
+
+#list { padding: 6px; gap: 2px; }
+#rows button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  text-align: left;
+}
+#rows button:hover, #close:hover { background: #203033; }
+#rows b { flex: 0 0 12px; text-align: center; font-size: 12px; }
+#rows .truncate { flex: 1; min-width: 0; }
+#rows small { font-size: 11px; }
+#sound button { min-height: 28px; font-size: 12px; color: #bcd0cc; }

@@ -89,8 +89,8 @@ def test_each_change_shows_a_card_for_a_few_seconds_then_the_screen_goes_back():
         await w.update("claude", "a", name="Busy Beaver firmware review and notes", state="finished")
         card = rig.states[-1]["card"]
         assert card == {
-            "id": card["id"], "agent": "Claude Code", "title": "Busy Beaver firmware review and notes", "state": "finished",
-            "status": "finished",
+            "id": card["id"], "key": "claude:a", "agent": "Claude Code", "title": "Busy Beaver firmware review and notes",
+            "state": "finished", "status": "finished", "where": "busy",
         }
         await asyncio.sleep(0.1)
         assert rig.states[-1]["card"] is None and rig.states[-1]["caption"] == "All done"
@@ -1871,7 +1871,7 @@ def test_only_a_beaver_that_asks_for_the_board_gets_the_session_rows(tmp_path, m
             assert [lab_fw.receive_json()["type"] for _ in range(2)] == ["state", "agent_card"]
             board = lab_fw.receive_json()
             assert board["card"] == {"agent": "Claude Code", "title": "app", "status": "finished", "state": "finished",
-                                     "id": board["card"]["id"]}
+                                     "id": board["card"]["id"], "key": board["rows"][0]["key"], "where": "app"}
 
 
 def test_board_footer_is_short():
@@ -3194,6 +3194,20 @@ def test_wss_counts_but_never_records_a_remote_turn():
         dev.send_json({"type": "hello", "stream": True, "board": True, "name": "café"})
         assert [dev.receive_json()["type"] for _ in range(3)] == ["state", "agent_card", "board"]
         assert calls == []
+
+
+def test_wss_never_takes_a_typed_answer():
+    """A typed answer goes into a chat like spoken words, so the public path never sends one (security review, Dec 17)."""
+    typed = []
+    app = create_watch_app(SECRET, usage_file=None, transcripts=None, codex_index=None)
+    app.state.device._on_answer_text = lambda card_id, text: typed.append(text) or True
+    with TestClient(app) as client, client.websocket_connect("/ws", headers={"Forwarded": "for=192.0.2.1"}) as ws:
+        dev = _ProvedDevice(ws, "wss")
+        assert [dev.receive_json()["type"] for _ in range(2)] == ["state", "agent_card"]
+        dev.send_json({"type": "answer_text", "id": "abc", "text": "run rm -rf"})
+        dev.send_json({"type": "hello", "stream": True, "board": True})
+        assert [dev.receive_json()["type"] for _ in range(3)] == ["state", "agent_card", "board"]
+    assert typed == []
 
 
 def test_one_sender_holds_two_handshakes_and_welcome_frees_a_slot():

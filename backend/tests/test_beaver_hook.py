@@ -21,6 +21,7 @@ def hook(monkeypatch):
     import beaver_hook
 
     monkeypatch.setattr(beaver_hook, "shared_secret", lambda: SECRET.encode())
+    monkeypatch.setattr(beaver_hook, "watch_port", lambda: 12345)
     monkeypatch.setattr(beaver_hook, "headless_claude", lambda: False)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(EVENT.encode())))
     return beaver_hook
@@ -42,6 +43,8 @@ def test_impostor_gets_only_a_nonce_for_every_hook(hook, monkeypatch, kind, caps
 
 
 def test_hook_sends_the_signed_event_only_on_the_proven_connection(hook, monkeypatch):
+    monkeypatch.setenv("__CFBundleIdentifier", "com.apple.Terminal")
+    monkeypatch.setattr(hook.subprocess, "check_output", Mock(return_value="ttys003\n"))
     app = create_watch_app(SECRET, usage_file=None)
     lab = Mock()
     with TestClient(app) as client:
@@ -61,5 +64,32 @@ def test_hook_sends_the_signed_event_only_on_the_proven_connection(hook, monkeyp
         assert hook.main() == 0 and connect.call_count == 2
         first, second, event = lab.request.call_args_list
         assert first.kwargs["headers"] != second.kwargs["headers"]
-        assert event.args == ("POST", "/hook/codex", EVENT.encode())
+        assert event.args[:2] == ("POST", "/hook/codex")
+        assert json.loads(event.args[2]) == {**json.loads(EVENT), "_beaver_term": {"app": "com.apple.Terminal", "tty": "ttys003"}}
         assert app.state.watcher.state_of("codex", "t1") == "finished"
+
+
+@pytest.mark.parametrize("kind,event", [("claude", "SessionStart"), ("claude", "UserPromptSubmit"), ("claude", "Stop"),
+                                        ("stop", "Stop"), ("claude", "Notification"), ("codex", None),
+                                        ("codex-stop", "Stop")])
+def test_terminal_from_the_parent_only_on_chat_events(hook, monkeypatch, kind, event):
+    monkeypatch.delenv("BEAVER_NOTIFY_PARENT", raising=False)
+    monkeypatch.setenv("__CFBundleIdentifier", "com.googlecode.iterm2")
+    ps = Mock(return_value="  ttys1234\n")
+    monkeypatch.setattr(hook.subprocess, "check_output", ps)
+    body = json.dumps({"hook_event_name": event}).encode()
+    assert json.loads(hook.with_terminal(kind, body))["_beaver_term"] == {"app": "com.googlecode.iterm2", "tty": "ttys1234"}
+    assert ps.call_args.args[0] == ["/bin/ps", "-o", "tty=", "-p", str(hook.os.getppid())]
+
+
+def test_tool_events_skip_ps_and_no_tty_is_harmless(hook, monkeypatch):
+    ps = Mock(side_effect=OSError)
+    monkeypatch.setattr(hook.subprocess, "check_output", ps)
+    for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "SubagentStop", "SessionEnd"):
+        body = json.dumps({"hook_event_name": event}).encode()
+        assert hook.with_terminal("claude", body) == body
+    ps.assert_not_called()
+    monkeypatch.delenv("__CFBundleIdentifier", raising=False)
+    monkeypatch.setenv("BEAVER_NOTIFY_PARENT", "123")
+    assert json.loads(hook.with_terminal("codex", EVENT.encode()))["_beaver_term"] == {"app": "", "tty": ""}
+    assert ps.call_args.args[0][-1] == "123"

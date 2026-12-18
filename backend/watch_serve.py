@@ -5,6 +5,7 @@
 
 Pages:   /         the Watcher screen (session list, type to the beaver)
          /device   the repo's own browser beaver, as a stand-in for the real device
+         /desktop  the floating Mac window
 Sockets: /watch/ws the Watcher page        /ws  the device protocol (what the real device connects to)
 
 Speech uses the Mac's own `say`, so no API key is needed. Binds to 127.0.0.1 unless HOST is set;
@@ -167,6 +168,11 @@ class Spoken(str):
     """Words that came from your voice, not a touch: they never press a button (Codex review, Dec 3). They become a
     draft you read, then Send, Redo or Delete."""
 
+
+class DirectAnswer(str):
+    """Words typed on the desktop beaver's card: you wrote them there, so they go as they are, with no draft."""
+
+
 # On Dec 2 a paste landed in Cursor's terminal panel (the chat link had not opened that chat) and ran as a command.
 # Since then the paste only happens when the focused element is the chat's web view; otherwise: copy, open, you paste.
 AUTO_SEND = os.getenv("BEAVER_AUTO_SEND", "true").lower() != "false"
@@ -236,6 +242,63 @@ end run
 """
 AX_SEND = LAB / "scripts" / "ax_send"  # built from scripts/ax_send.swift (swiftc -O -o scripts/ax_send scripts/ax_send.swift)
 EDITOR_SCHEME = os.getenv("BEAVER_EDITOR", "cursor")  # the editor that hosts the Claude Code extension: cursor or vscode
+
+TERMINAL_TABS = {
+    "com.apple.Terminal": """
+on run argv
+  set targetTTY to "/dev/" & (item 1 of argv)
+  tell application id "com.apple.Terminal"
+    repeat with win in windows
+      repeat with t in tabs of win
+        if tty of t is targetTTY then
+          set selected tab of win to t
+          set index of win to 1
+          activate
+          return
+        end if
+      end repeat
+    end repeat
+  end tell
+  error "Tab closed"
+end run
+""",
+    "com.googlecode.iterm2": """
+on run argv
+  set targetTTY to "/dev/" & (item 1 of argv)
+  tell application id "com.googlecode.iterm2"
+    repeat with win in windows
+      repeat with t in tabs of win
+        repeat with pane in sessions of t
+          if tty of pane is targetTTY then
+            select win
+            select t
+            select pane
+            activate
+            return
+          end if
+        end repeat
+      end repeat
+    end repeat
+  end tell
+  error "Session closed"
+end run
+""",
+}
+
+
+async def open_terminal(bundle: str, tty: str) -> None:
+    if not DESKTOP:
+        return
+    if tty and bundle in TERMINAL_TABS:
+        try:
+            process = await asyncio.create_subprocess_exec("/usr/bin/osascript", "-e", TERMINAL_TABS[bundle], tty,
+                                                           stderr=asyncio.subprocess.DEVNULL)
+            if await process.wait() == 0:
+                return
+        except OSError:
+            pass
+    process = await asyncio.create_subprocess_exec("/usr/bin/open", "-b", bundle)
+    await process.wait()
 
 
 def file_size(path: str | None) -> int:
@@ -660,7 +723,8 @@ def create_watch_app(
         on_tap=lambda: asyncio.sleep(0) if device.has_boards() else watcher.tap(), on_dismiss=watcher.dismiss, on_choose=lambda i, n: on_choose(i, n), on_mute=lambda: watcher.set_muted(not watcher.muted), on_open_row=lambda key: open_row(key), on_row_text=lambda key, text: row_text(key, text),
         on_menu=lambda: show_menu(), first_use=first_use, doordash=doordash, wall=clock,
         on_food_draft=lambda text: food_draft(text),
-        on_choice_text=lambda card_id, text: choice_text(card_id, text),
+        on_choice_text=lambda card_id, text: choice_text(card_id, Spoken(text)),
+        on_answer_text=lambda card_id, text: choice_text(card_id, DirectAnswer(text)),
         # DevinDash's own voice: silent with Mute, and with Focus too; its screens still show every step (Dec 4).
         muted=lambda: watcher.muted or watcher.focus,
         on_clear_row=lambda key, since: clear_row(key, since),
@@ -857,6 +921,18 @@ def create_watch_app(
     async def device_style() -> FileResponse:
         return static(DEVICE_WEB / "style.css")
 
+    @app.get("/desktop")
+    async def desktop_page() -> FileResponse:
+        return static(WEB / "desktop" / "index.html")
+
+    @app.get("/desktop/{name}")
+    async def desktop_file(name: str) -> FileResponse:
+        if name in ("lock-screen.png", "needs-you.png"):
+            return static(LAB / "docs" / "images" / name)
+        if name in ("desktop.js", "desktop.css"):
+            return static(WEB / "desktop" / name)
+        raise HTTPException(404)
+
     # Agent logos for the card: the icons of the agents' own Mac apps (web/logos). Only known names are served.
     @app.get("/logos/{name}.png")
     async def logo(name: str) -> FileResponse:
@@ -898,9 +974,29 @@ def create_watch_app(
             raise HTTPException(400) from None
         return (payload if isinstance(payload, dict) else {}), nonce
 
+    # Routing hints live only for this run. A saved tty can belong to a different tab after a restart.
+    terminals: dict[str, tuple[str, str]] = {}
+
+    def remember_terminal(source: str, sid: object, payload: dict) -> None:
+        if not isinstance(sid, str) or not sid:
+            return
+        key = f"{source}:{sid}"
+        if payload.get("hook_event_name") == "SessionEnd":
+            terminals.pop(key, None)
+            return
+        term = payload.get("_beaver_term")
+        if not isinstance(term, dict):
+            return
+        bundle, tty = term.get("app"), term.get("tty")
+        if not isinstance(bundle, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,100}", bundle):
+            terminals.pop(key, None)
+            return
+        terminals[key] = (bundle, tty if isinstance(tty, str) and re.fullmatch(r"ttys[0-9]{1,4}", tty) else "")
+
     @app.post("/hook/claude")
     async def claude_hook(request: Request) -> dict:
         payload, _ = await hook_payload(request)
+        remember_terminal("claude", payload.get("session_id"), payload)
         await claude.handle(payload)
         # The session moved on (answered on the Mac, or ended): stop holding its permission request.
         if payload.get("hook_event_name") in ("UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"):
@@ -964,7 +1060,9 @@ def create_watch_app(
 
     @app.post("/hook/codex")
     async def codex_hook(request: Request) -> dict:
-        await codex.handle((await hook_payload(request))[0])
+        payload, _ = await hook_payload(request)
+        remember_terminal("codex", payload.get("thread-id"), payload)
+        await codex.handle(payload)
         return {"ok": True}
 
     @app.post("/hook/claude/permission")
@@ -986,10 +1084,11 @@ def create_watch_app(
                 and isinstance(tool_input.get("questions"), list) and len(tool_input["questions"]) == 1):
             # Claude Code asks with its question tool: read the question out and wait for your spoken answer, which
             # fills the tool's own "answers" (what its dialog would collect). No answer: its dialog on the Mac.
-            await claude.handle({**payload, "_beaver_choice": True})
+            wait = await claude.handle({**payload, "_beaver_choice": True})
             first = tool_input["questions"][0] if isinstance(tool_input["questions"][0], dict) else {}
             labels = [str(o.get("label")) for o in first.get("options") or [] if isinstance(o, dict) and o.get("label")]
             text = await ask_on_device(sid, str(first.get("question") or ""), labels or ["Yes", "No"], ASK_ANSWER_SECONDS,
+                                       still=(lambda: same_wait("claude", sid, wait)) if wait is not None else None,
                                        key=f"claude:{sid}")
             if text is None:
                 return Response(status_code=200)
@@ -997,7 +1096,7 @@ def create_watch_app(
                 log.warning("the answer for %s came after its question hook had gone", sid[:8])
                 await watcher.say("Too late. It was not sent. Answer it on your Mac.", True)
                 return Response(status_code=200)
-            chosen = {q["question"]: pick_option(q, text) for q in tool_input["questions"]
+            chosen = {q["question"]: text if isinstance(text, DirectAnswer) else pick_option(q, text) for q in tool_input["questions"]
                       if isinstance(q, dict) and isinstance(q.get("question"), str)}
             log.info("answered a question from %s on the beaver", sid[:8])
             name = watcher.names("claude").get(sid, "the chat")
@@ -1150,16 +1249,21 @@ def create_watch_app(
     devin_pages: dict[str, str] | None = {} if devin_client is not None else None  # filled by the Devin poller
 
     async def open_row(key: str) -> None:
-        """"Open on Mac" on a row's panel: the chat itself, where we verified it works (Claude Code in Cursor or VS Code,
-        a Codex app thread). Anything else: say so. Opening takes the keyboard focus, so it only happens on your touch."""
+        """Open the chat or its terminal. Only an explicit tap takes keyboard focus."""
         source, _, sid = key.partition(":")
+        bundle, tty = terminals.get(key, ("", ""))
         url = None
-        if source == "claude" and re.fullmatch(r"[0-9a-f-]{36}", sid):
-            entry = await asyncio.to_thread(claude_entrypoint, claude.paths().get(sid))
-            if entry == "claude-vscode":
+        if source == "claude":
+            if re.fullmatch(r"[0-9a-f-]{36}", sid) and await asyncio.to_thread(
+                    claude_entrypoint, claude.paths().get(sid)) == "claude-vscode":
                 url = f"{EDITOR_SCHEME}://anthropic.claude-code/open?session={sid}"
-        elif source == "codex" and re.fullmatch(r"[0-9a-f-]{36}", sid):
-            url = f"codex://threads/{sid}"
+            elif bundle:
+                return await open_terminal(bundle, tty)
+        elif source == "codex":
+            if bundle and bundle != "com.openai.codex":
+                return await open_terminal(bundle, tty)
+            if re.fullmatch(r"[0-9a-f-]{36}", sid):
+                url = f"codex://threads/{sid}"
         elif source == "devin" and devin_pages is not None:
             # Devin waits on you: its session page in your browser (Sahar, Dec 15). Opening a sleeping session wakes it.
             url = devin_pages.get(sid) or (f"https://app.devin.ai/sessions/{sid.removeprefix('devin-')}"
@@ -1420,13 +1524,18 @@ def create_watch_app(
     stills: dict[str, Callable[[], bool]] = {}  # card id -> is its question still waiting (Sol, Dec 16)
     card_sid: list[str] = [""]  # the session whose decision card is on the beaver now
 
-    def choice_text(card_id: str, text: str) -> bool:
+    def choice_text(card_id: str, text: Spoken | DirectAnswer) -> bool:
         # Just like a button, answer this exact card, even if another one came to the front before the hold.
         future, _ = choices.get(card_id, (None, []))
         still = stills.get(card_id)
         if future is None or future.done() or (still is not None and not still()):
             return False  # answered or ended elsewhere since the hold began: "moved on", never a late reply
-        future.set_result(Spoken(text))
+        if isinstance(text, DirectAnswer):
+            _, card = open_cards[card_id]
+            if not card.get("answer_limit") or not text.strip():
+                return False
+            text = DirectAnswer(text.strip()[:card["answer_limit"]])
+        future.set_result(text)
         return True
 
     async def on_choose(card_id: str, index: int) -> None:
@@ -1510,6 +1619,9 @@ def create_watch_app(
         card = {"type": "choice", "id": card_id, "agent": agent, "title": ascii_text(name)[:title_limit],
                 "question": ascii_text(question)[:limit], "options": [ascii_text(l)[:40] for l in labels[:6]],  # six: the control center
                 "other": True, **({"key": key} if key else {}), **(extra or {})}  # "other": hold to speak, your own words
+        # A permission and a draft can also carry a row key. Only an agent's question takes free text.
+        if key and review:
+            card["answer_limit"] = limit
         if wait is not None and suggester is not None:
             card["wait"] = wait  # the device link adds a ready suggestion at show time (Dec 15)
         open_cards[card_id] = (sid, card)
@@ -1597,6 +1709,7 @@ def create_watch_app(
         question = question_in(payload.get("last_assistant_message"), context=True)
         sid = payload.get("session_id")
         if request.query_params.get("agent") == "codex":  # Codex's own Stop hook, in the same format as Claude's
+            remember_terminal("codex", sid, payload)
             if not isinstance(sid, str) or not sid or not question or question == EYES:
                 return Response(status_code=200)
             name = watcher.names("codex").get(sid) or os.path.basename(str(payload.get("cwd") or "").rstrip("/")) or "Codex"
@@ -1604,11 +1717,12 @@ def create_watch_app(
                                         message=payload.get("last_assistant_message"))
             labels, extra = answer_buttons(question)
             text = await ask_on_device(sid, question, labels, ANSWER_SECONDS, agent="Codex", name=name, extra=extra, wait=wait,
-                                       still=lambda: watcher.state_of("codex", sid) == "waiting", key=f"codex:{sid}")
+                                       still=lambda: same_wait("codex", sid, wait), key=f"codex:{sid}")
             if text is None or await hook_gone(request, f"codex:{sid}", text):
                 return Response(status_code=200)
             await watcher.update("codex", sid, name=name, state="working", quiet=True)
             return signed_block(nonce, text)
+        remember_terminal("claude", sid, payload)
         readable = bool(question) and question != EYES  # a question gets its card, background work or not
         wait = await claude.handle({**payload, "_beaver_choice": readable})
         if not isinstance(sid, str) or not sid or payload.get("agent_id") or not readable \
@@ -1617,7 +1731,7 @@ def create_watch_app(
         # Answered on the Mac meanwhile, or the chat ended: the card goes by itself.
         labels, extra = answer_buttons(question)
         text = await ask_on_device(sid, question, labels, ANSWER_SECONDS, extra=extra, wait=wait,
-                                   still=lambda: watcher.state_of("claude", sid) == "waiting", key=f"claude:{sid}")
+                                   still=lambda: same_wait("claude", sid, wait), key=f"claude:{sid}")
         if text is None:
             return Response(status_code=200)
         if await hook_gone(request, f"claude:{sid}", text):

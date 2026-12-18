@@ -1,6 +1,8 @@
 #!/bin/zsh
 # Busy Beaver: the service on this Mac, its checks and its tools, all from this repo.
 #   ./run.sh            start the service (Claude Code hooks, Codex, plus Devin when its keys are in backend/.env)
+#   ./run.sh desktop    start the service with the floating beaver on this Mac
+#   ./run.sh window     open just the floating beaver for a running service
 #   ./run.sh --demo     add two scripted Devin sessions (no key needed)
 #   ./run.sh test       run the backend tests
 #   ./run.sh open       open the Watcher and device pages (adds the token)
@@ -44,6 +46,16 @@ if [[ "${1:-}" == "e2e-v1" ]]; then exec "$PY" "$ROOT/e2e/v1_check.py"; fi
 if [[ "${1:-}" == "e2e-food" ]]; then exec "$PY" "$ROOT/e2e/food_options_check.py"; fi
 if [[ "${1:-}" == "e2e-dash" ]]; then exec "$PY" "$ROOT/e2e/devindash_check.py"; fi
 if [[ "${1:-}" == "e2e-tasks" ]]; then exec "$PY" "$ROOT/e2e/tasks_check.py"; fi
+if [[ "${1:-}" == "desktop" || "${1:-}" == "window" ]]; then
+  WINDOW="$ROOT/scripts/beaver_desktop"
+  if [[ ! -x "$WINDOW" || "$WINDOW.swift" -nt "$WINDOW" ]]; then
+    command -v swiftc >/dev/null || { echo "The window needs Apple's command line tools: xcode-select --install"; exit 1; }
+    swiftc -O -o "$WINDOW" "$WINDOW.swift"
+  fi
+  if [[ "$1" == "window" ]]; then exec "$WINDOW"; fi
+  shift
+  "$WINDOW" --follow-parent &
+fi
 # The helper that pastes a reply into its Claude Code chat in Cursor (scripts/ax_send.swift) is built here when it is
 # missing or older than its source (Dec 15: a checkout without it fell back to an AppleScript that could not paste).
 AX="$ROOT/scripts/ax_send"

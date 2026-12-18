@@ -36,6 +36,7 @@ e2e/run/
 e2e/shots/
 /targets.json
 scripts/ax_send
+scripts/beaver_desktop
 .pytest_cache/
 
 # backups the hook installers leave next to a settings file

@@ -15,12 +15,13 @@ and DevinDash can order a past DoorDash meal again.
 
 ## Set it up with your agent
 
-Plug the device into your Mac and give Claude Code or Codex this prompt:
+Plug in the device if you have one and give Claude Code or Codex this prompt:
 
 ```text
 Set up Busy Beaver from https://github.com/saharmor/busy-beaver on this Mac.
 Read README.md and docs/setup.md first, then follow docs/setup.md: flash the firmware to my
 M5Stack over USB, install and start the service, and install the hooks for the agents I use.
+If I have no device, skip flashing and start the service with ./run.sh desktop.
 Ask me before changing anything outside the repo. For my Wi-Fi password and API keys, tell me
 what to run and let me type them myself. Never print BEAVER_SECRET or any key.
 ```
@@ -40,6 +41,11 @@ Prefer to do it by hand? Follow [the setup guide](docs/setup.md).
   [PlatformIO](https://platformio.org/install/cli)
 - [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/cli) or both.
   [Devin](https://devin.ai) is optional.
+
+## Try it on your desktop
+
+Run `./run.sh desktop` for a [floating beaver on your Mac](docs/setup.md#desktop-beaver).
+Click a card to open the chat or answer a question right there. No hardware needed.
 
 ## Without the device
 

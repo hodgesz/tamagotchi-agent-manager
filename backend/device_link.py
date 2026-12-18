@@ -204,6 +204,7 @@ def device_board(snapshot: dict) -> dict:
         "usage": usage,
         "card": {
             "agent": ascii_text(card["agent"]), "title": ascii_text(card["title"])[:90],
+            "key": card.get("key", ""), "where": ascii_text(card.get("where", ""))[:40],
             "status": ascii_text(card["status"]), "state": card["state"], "id": int(card["id"]),
         } if card else None,
         "idle": snapshot.get("idle"),  # the idle screens, built by idle_views.idle_board (already ASCII and trimmed)
@@ -331,6 +332,7 @@ class DeviceLink:
         on_dismiss: Callable[[], Awaitable[None]] | None = None,
         on_choose: Callable[[str, int], Awaitable[None]] | None = None,
         on_choice_text: Callable[[str, str], bool] | None = None,
+        on_answer_text: Callable[[str, str], bool] | None = None,
         on_mute: Callable[[], Awaitable[None]] | None = None,
         on_open_row: Callable[[str], Awaitable[None]] | None = None,
         on_row_text: Callable[[str, str], Awaitable[None]] | None = None,
@@ -393,6 +395,7 @@ class DeviceLink:
         self._on_dismiss = on_dismiss
         self._on_choose = on_choose
         self._on_choice_text = on_choice_text
+        self._on_answer_text = on_answer_text
         self._on_mute = on_mute
         self._on_open_row = on_open_row
         self._on_row_text = on_row_text
@@ -972,6 +975,11 @@ class DeviceLink:
                         or (kind == "choose" and str(msg.get("id", "")).startswith(TASK_CHOICE))):
                     continue
                 # The card queue's own messages, before DevinDash takes the rest: they never reach it (Dec 16).
+                if kind == "answer_text":  # the desktop beaver's typed answer: like a mic turn, never from the public path
+                    if ws not in self._dash and self._on_answer_text and not (auth is not None and auth.remote) \
+                            and isinstance(msg.get("id"), str) and isinstance(msg.get("text"), str):
+                        self._on_answer_text(msg["id"], msg["text"])
+                    continue
                 if kind == "card_hold" and isinstance(msg.get("on"), bool):
                     self._card_hold(ws, msg["on"])
                     continue

@@ -484,6 +484,7 @@ class Watcher:
             line = announcement(session)  # now: the session can change during the awaits below (Sol, Dec 16)
             self._card = {
                 "id": seq, "key": session.key, "agent": session.agent, "title": session.name,
+                "where": session.repo or session.tag.lower(),  # a finish can sort below the board's last row
                 "state": state, "status": CARD_STATUS[state],
             }
             up = lambda: self._card is not None and self._card["id"] == seq  # noqa: E731
@@ -664,7 +665,8 @@ class Watcher:
             "stage": max((stage_of(now - s.since) for s in ordered if s.state == "waiting"), default=0),
             "kept_waiting": int(self.kept_waiting()),
             "hidden": max(0, len(ordered) - self._max_shown),
-            "card": {k: v for k, v in self._card.items() if k != "key"} if self._card else None,
+            # The same key as the row, captured when the card went up. Chat titles need not be unique.
+            "card": self._card.copy() if self._card else None,
             "sessions": [
                 {
                     "id": s.key, "source": s.source, "agent": s.agent, "tag": s.tag, "name": s.name,

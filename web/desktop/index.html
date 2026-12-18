@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Busy Beaver</title>
+  <link rel="stylesheet" href="/desktop/desktop.css">
+  <script src="/desktop/desktop.js" defer></script>
+</head>
+<body>
+  <main id="widget">
+    <section id="card" class="panel" hidden>
+      <header>
+        <img id="logo" class="logo" alt="">
+        <span id="agent"></span>
+        <strong id="chip"></strong>
+        <span id="queued"></span>
+        <button id="close" aria-label="Set aside">×</button>
+      </header>
+      <button id="open">
+        <span id="title" class="truncate"></span>
+        <span id="detail" hidden></span>
+        <span id="project"></span>
+      </button>
+      <div id="question" hidden></div>
+      <div id="options" hidden></div>
+      <form id="reply" autocomplete="off" hidden>
+        <input id="answer" aria-label="Your answer" placeholder="Type an answer" required>
+        <button>Send</button>
+      </form>
+    </section>
+    <section id="list" class="panel" aria-label="Chats" hidden>
+      <div id="rows"></div>
+      <div id="sound" role="group" aria-label="Sound">
+        <button data-mode="talk">Talk</button>
+        <button data-mode="chime">Chime</button>
+        <button data-mode="silent">Silent</button>
+      </div>
+    </section>
+    <button id="pill" aria-expanded="false" aria-controls="list">
+      <span class="face"><img id="beaver" src="/desktop/lock-screen.png" alt=""></span>
+      <span id="headline" aria-live="polite">Not connected</span>
+    </button>
+  </main>
+</body>
+</html>

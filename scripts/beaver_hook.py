@@ -15,10 +15,12 @@ Any failure prints nothing and exits 0, so Claude Code and Codex carry on as if 
 import hashlib
 import hmac
 import http.client
+import json
 import os
 import re
 import secrets
 import signal
+import subprocess
 import sys
 import time
 from contextlib import closing
@@ -118,6 +120,28 @@ def headless_claude() -> bool:
     return False
 
 
+def with_terminal(kind: str, body: bytes) -> bytes:
+    """Only look up a terminal on chat events. Tool calls keep their original body."""
+    if kind not in ("claude", "stop", "codex", "codex-stop"):
+        return body
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(payload, dict) or (kind != "codex" and payload.get("hook_event_name") not in
+                                        ("SessionStart", "UserPromptSubmit", "Stop", "Notification")):
+        return body
+    parent = os.getenv("BEAVER_NOTIFY_PARENT") if kind == "codex" else None
+    try:
+        tty = subprocess.check_output(["/bin/ps", "-o", "tty=", "-p", parent or str(os.getppid())],
+                                      text=True, timeout=0.5, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.SubprocessError):
+        tty = ""
+    payload["_beaver_term"] = {"app": os.getenv("__CFBundleIdentifier", ""),
+                               "tty": tty if re.fullmatch(r"ttys[0-9]{1,4}", tty) else ""}
+    return json.dumps(payload).encode()
+
+
 def main() -> int:
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
     if kind not in ROUTES:
@@ -146,6 +170,7 @@ def main() -> int:
         if lab.sock is None:
             return 0
         lab.sock.settimeout(timeout)
+        body = with_terminal(kind, body)
         nonce = f"{int(time.time())}.{secrets.token_hex(12)}"
         lab.request("POST", path, body, headers={
             "Content-Type": "application/json", "X-Beaver-Nonce": nonce, "X-Beaver-Sig": sign(key, nonce.encode(), body),
