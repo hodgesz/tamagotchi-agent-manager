@@ -41,6 +41,19 @@ Prefer to do it by hand? Follow [the setup guide](docs/setup.md).
 - [Claude Code](https://claude.com/claude-code), [Codex](https://developers.openai.com/codex/cli) or both.
   [Devin](https://devin.ai) is optional.
 
+## Without the device
+
+Don't want the hardware but still want to know when an agent finishes? Give Claude Code this prompt. Your Mac will
+play one sound when Claude Code finishes a turn and another when it needs you:
+
+```text
+Add two hooks to my Claude Code user settings (~/.claude/settings.json).
+Keep everything that is already in the file.
+- Stop: run afplay /System/Library/Sounds/Glass.aiff
+- Notification: run afplay /System/Library/Sounds/Ping.aiff
+Then show me the hooks section.
+```
+
 ## What the device does
 
 - Tap the beaver to see your sessions.
