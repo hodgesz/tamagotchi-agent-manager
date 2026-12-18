@@ -4,7 +4,8 @@ The whole setup, step by step. [What you need](../README.md#what-you-need) and w
 
 ## Desktop beaver
 
-On a Mac with Xcode Command Line Tools, start at step 2 and use `./run.sh desktop` in place of `./run.sh`.
+On a Mac with Apple's command line tools (`xcode-select --install`), start at step 2 and use `./run.sh desktop`
+in place of `./run.sh`.
 If the service is already running, use `./run.sh window`. Install the hooks in step 3. With them, a question
 is answered from the card without pasting or Accessibility access (not with `--no-answers`).
 Click the pill to see chats and choose Talk, Chime (default) or Silent for this window.

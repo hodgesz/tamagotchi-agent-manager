@@ -2,10 +2,10 @@
 
 Tamagotchi for coding agents.
 
-Busy Beaver is a small screen on your desk that keeps an eye on your coding agents. It shows which Claude Code, Codex
-and Devin sessions are working, which one needs you and which one just finished, and says so out loud. You answer a
-yes/no question with a tap, or hold the screen and speak a reply. A swipe shows how much of your plans you have used,
-and DevinDash can order a past DoorDash meal again.
+Busy Beaver is a small screen on your desk, or a small window on your Mac, that keeps an eye on your coding agents.
+It shows which Claude Code, Codex and Devin sessions are working, which one needs you and which one just finished,
+and says so out loud. You answer a yes/no question with a tap, or hold the screen and speak a reply. A swipe shows
+how much of your plans you have used, and DevinDash can order a past DoorDash meal again.
 
 <p align="center">
   <img src="docs/images/lock-screen.png" width="260" alt="The beaver chews a log while two agents work">
@@ -44,8 +44,9 @@ Prefer to do it by hand? Follow [the setup guide](docs/setup.md).
 
 ## Try it on your desktop
 
-Run `./run.sh desktop` for a [floating beaver on your Mac](docs/setup.md#desktop-beaver).
-Click a card to open the chat or answer a question right there. No hardware needed.
+No device? `./run.sh desktop` puts a small beaver in the corner of your Mac. Click a card to open the chat, or
+answer a question right on it. You need only Python 3.13 and Apple's command line tools
+([setup](docs/setup.md#desktop-beaver)).
 
 ## Without the device
 
@@ -74,8 +75,8 @@ Busy Beaver acts on your Mac, so what it can do is limited.
 
 - Only the device's socket is reachable from your network, and only with your secret. Use a Wi-Fi you trust: messages
   are signed, not encrypted.
-- A tap on the device can approve a permission request and answer a question. In away mode approvals are off until
-  you turn them on.
+- A tap on the device or a click on the desktop beaver can approve a permission request and answer a question.
+  In away mode approvals are off until you turn them on.
 - Starting tasks and real food orders are off until you turn them on.
 - If you lose the device, change `BEAVER_SECRET` and the passwords of the Wi-Fi networks it knew.
 
