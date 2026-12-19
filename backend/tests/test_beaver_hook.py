@@ -27,7 +27,8 @@ def hook(monkeypatch):
     return beaver_hook
 
 
-@pytest.mark.parametrize("kind", ["claude", "permission", "stop", "rewake", "codex", "codex-stop", "antigravity", "antigravity-stop"])
+@pytest.mark.parametrize("kind", ["claude", "permission", "stop", "rewake", "codex", "codex-stop",
+                                  "antigravity", "antigravity-stop", "antigravity-permission"])
 def test_impostor_gets_only_a_nonce_for_every_hook(hook, monkeypatch, kind, capsys):
     lab = Mock()
     hello = io.BytesIO(b"0" * 64)

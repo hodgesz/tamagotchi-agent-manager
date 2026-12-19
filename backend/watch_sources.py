@@ -1085,8 +1085,15 @@ class DevinPoller:
             await asyncio.sleep(delay)
 
 
+@dataclass(frozen=True)
+class AntigravityTurn:
+    state: str
+    at: float | None
+    prompt: str = ""
+
+
 class AntigravityTranscripts:
-    """Reads the latest assistant message from an Antigravity CLI transcript.jsonl under `root`."""
+    """Reads turn state, first prompt, and latest assistant message from an Antigravity transcript.jsonl under `root`."""
 
     def __init__(self, root: Path | None):
         self._root = root.resolve() if root else None
@@ -1121,9 +1128,45 @@ class AntigravityTranscripts:
                     return content.strip()
         return ""
 
+    def activity(self, path: object) -> AntigravityTurn | None:
+        """Read the latest turn state and the first user prompt from an Antigravity transcript.jsonl."""
+        real = self._resolve(path)
+        if real is None:
+            return None
+        try:
+            size = real.stat().st_size
+            start = max(0, size - TURN_TAIL_BYTES)
+            _, tail_chunk = log_chunk(real, start, TURN_TAIL_BYTES)
+            head_chunk = log_chunk(real, 0, HEAD_BYTES)[1] if start else tail_chunk
+        except OSError:
+            return None
+        turn_state, at = None, None
+        for entry in records(reversed(tail_chunk.split(b"\n")), (b'"PLANNER_RESPONSE"', b'"USER_INPUT"')):
+            kind = entry.get("type")
+            if kind == "PLANNER_RESPONSE":
+                turn_state = "working" if entry.get("tool_calls") else "finished"
+            elif kind == "USER_INPUT":
+                turn_state = "working"
+            else:
+                continue
+            at = _epoch(entry.get("created_at"))
+            break
+        if turn_state is None:
+            return None
+        prompt = ""
+        for entry in records(head_chunk.split(b"\n"), (b'"USER_INPUT"',)):
+            if entry.get("type") == "USER_INPUT" and isinstance(entry.get("content"), str):
+                prompt = entry["content"]
+                break
+        return AntigravityTurn(turn_state, at, prompt)
+
+    def turn_over(self, path: object) -> bool:
+        turn = self.activity(path)
+        return bool(turn and turn.state == "finished")
+
 
 class AntigravityHooks:
-    """Turns Antigravity CLI lifecycle hook events (~/.gemini/config/hooks.json) into Watcher updates.
+    """Turns Antigravity CLI lifecycle hook events (~/.gemini/config/hooks.json) and transcripts into Watcher updates.
 
     Install scripts/antigravity_hook.sh for SessionStart, PreInvocation, PostToolUse, and
     scripts/antigravity_stop_hook.sh for Stop (scripts/install_antigravity_hooks.py does it).
@@ -1131,9 +1174,19 @@ class AntigravityHooks:
 
     def __init__(self, watcher: Watcher, root: Path | None = Path.home() / ".gemini"):
         self._watcher = watcher
+        self._root = root
         self._transcripts = AntigravityTranscripts(root)
         self._paths: dict[str, str] = {}
         self._titled: set[str] = set()
+        self._files: dict[Path, tuple[tuple[int, int, int], AntigravityTurn | None]] = {}
+        self._discovered: set[str] = set()
+
+    def paths(self) -> dict[str, str]:
+        return dict(self._paths)
+
+    def restore_paths(self, paths: object) -> None:
+        if isinstance(paths, dict):
+            self._paths.update({k: v for k, v in paths.items() if isinstance(k, str) and isinstance(v, str)})
 
     @staticmethod
     def _prompt_title(raw: object) -> str:
@@ -1144,7 +1197,12 @@ class AntigravityHooks:
         text = " ".join(text.split())
         if not text:
             return ""
-        return text if len(text) <= TITLE_CHARS else text[: TITLE_CHARS - 3].rstrip() + "..."
+        if len(text) <= TITLE_CHARS:
+            return text
+        cut = text[: TITLE_CHARS - 3].rstrip()
+        if " " in cut and len(cut.rsplit(" ", 1)[0]) >= TITLE_CHARS // 2:
+            cut = cut.rsplit(" ", 1)[0].rstrip(",;:-")
+        return cut + "..."
 
     def _name(self, sid: str, cwd: str, prompt: object) -> str:
         names = self._watcher.names("antigravity")
@@ -1163,6 +1221,61 @@ class AntigravityHooks:
             name = f"{base} {n}"
         return name
 
+    def _recent(self, since: float) -> dict[Path, tuple[tuple[int, int, int], AntigravityTurn | None]]:
+        found = {}
+        for path, stat in recent_logs(self._root, "antigravity*/brain/*/.system_generated/logs/transcript.jsonl", since):
+            stamp = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+            previous = self._files.get(path)
+            if previous and previous[0] == stamp:
+                found[path] = previous
+            else:
+                found[path] = (stamp, self._transcripts.activity(str(path)))
+        return found
+
+    async def poll(self) -> None:
+        """Discover recent Antigravity sessions from disk transcripts without generating alerts."""
+        since = self._watcher.now() - RECENT_LOG_SECONDS
+        previous = self._files
+        self._files = await asyncio.to_thread(self._recent, since)
+        live = set()
+        for path, (stamp, turn) in sorted(self._files.items(), key=lambda item: item[1][0][1], reverse=True):
+            if turn is None or len(path.parents) < 3:
+                continue
+            sid = path.parents[2].name  # brain/<conversation_id>/.system_generated/logs/transcript.jsonl
+            if not sid or sid in live:
+                continue
+            at = turn.at if turn.at is not None else stamp[1] / 1e9
+            if at < since:
+                continue
+            live.add(sid)
+            current = self._watcher.session("antigravity", sid)
+            old = previous.get(path)
+            if (current and not current.transcript_only) or (old and old[1] == turn):
+                continue
+            self._discovered.add(sid)
+            self._paths[sid] = str(path)
+            name = self._name(sid, "", turn.prompt)
+            await self._watcher.update(
+                "antigravity", sid, name=name, state=turn.state, detail="",
+                tag=make_tag(name), at=at, quiet=True, transcript_only=True, fresh=turn.state == "finished",
+            )
+        for sid in self._discovered - live:
+            self._discovered.discard(sid)
+            current = self._watcher.session("antigravity", sid)
+            if current is None or (current.transcript_only and current.state != "finished"):
+                self._paths.pop(sid, None)
+                await self._watcher.remove("antigravity", sid)
+
+    async def reconcile(self, quiet_for: float = QUIET_WORKING_SECONDS) -> None:
+        """If a working Antigravity session went quiet (Esc / Ctrl-C / missed Stop), check its transcript."""
+        for sid, name in self._watcher.quiet_working("antigravity", quiet_for):
+            current = self._watcher.session("antigravity", sid)
+            if current is None or current.transcript_only:
+                continue
+            over = await asyncio.to_thread(self._transcripts.turn_over, self._paths.get(sid))
+            if over and self._watcher.session("antigravity", sid) is current and current.state == "working":
+                await self._watcher.update("antigravity", sid, name=name, state="finished", detail="", quiet=True)
+
     async def last_message(self, payload: dict) -> str:
         path = payload.get("transcriptPath") or self._paths.get(str(payload.get("conversationId") or ""))
         if not path:
@@ -1174,7 +1287,7 @@ class AntigravityHooks:
         if name and self._watcher.state_of("antigravity", sid) == "waiting":
             await self._watcher.update("antigravity", sid, name=name, state="waiting", detail=detail)
 
-    async def handle(self, payload: dict) -> int | None:
+    async def handle(self, payload: dict, ask: str | None = None, voice_ok: bool = True) -> int | None:
         event, sid = payload.get("hookEventName"), payload.get("conversationId")
         if not isinstance(event, str) or not isinstance(sid, str) or not sid:
             return None
@@ -1196,6 +1309,15 @@ class AntigravityHooks:
             if inv == 0 or current != "working":
                 state = "working"
                 fresh = inv == 0
+        elif event == "PreToolUse":
+            tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+            tool = tool_call.get("name")
+            state = "waiting"
+            fresh = True
+            if ask:
+                detail = f"It wants to {ask}. Say yes or no" if voice_ok else f"It wants to {ask}. Check it on your Mac"
+            else:
+                detail = f"Permission to use {tool}" if isinstance(tool, str) and tool else "Permission needed"
         elif event == "PostToolUse":
             if current != "working":
                 state = "working"
@@ -1221,6 +1343,7 @@ class AntigravityHooks:
 
         if state is None:
             return None
+        self._discovered.discard(sid)
         name = self._name(sid, cwd, payload.get("lastUserInput"))
         turned = False if event == "SessionStart" else True
         return await self._watcher.update(

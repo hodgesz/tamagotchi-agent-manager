@@ -30,6 +30,7 @@ LAB = Path(__file__).resolve().parents[1]
 ROUTES = {"claude": ("/hook/claude", 1.5), "codex": ("/hook/codex", 1.5), "permission": ("/hook/claude/permission", 115),
           "stop": ("/hook/claude/stop", 85), "codex-stop": ("/hook/claude/stop?agent=codex", 85),
           "antigravity": ("/hook/antigravity", 1.5), "antigravity-stop": ("/hook/antigravity/stop", 85),
+          "antigravity-permission": ("/hook/antigravity/permission", 115),
           "rewake": ("/hook/claude/wait-reply", 3550)}
 
 
@@ -189,7 +190,7 @@ def main() -> int:
         sys.stderr.buffer.write(answer)  # exit 2: Claude Code wakes the chat with this text
         sys.stderr.flush()
         return 2
-    if kind in ("permission", "stop", "codex-stop", "antigravity-stop") and signed:
+    if kind in ("permission", "stop", "codex-stop", "antigravity-stop", "antigravity-permission") and signed:
         sys.stdout.buffer.write(answer)
     return 0
 
