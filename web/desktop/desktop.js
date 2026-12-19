@@ -1,8 +1,21 @@
 (() => {
   "use strict";
   const $ = id => document.getElementById(id);
-  const token = new URLSearchParams(location.search).get("token");
-  if (token) history.replaceState(null, "", location.pathname);
+  const params = new URLSearchParams(location.search);
+  const token = params.get("token");
+  if (location.search) history.replaceState(null, "", location.pathname);
+  const CORNERS = new Set(["top-right", "top-left", "bottom-right", "bottom-left"]);
+  const SCALES = {s: 0.92, m: 1.0, l: 1.12};
+  const customWidth = Number(params.get("width")) || 0;
+  const customScale = Number(params.get("scale")) || 0;
+  let corner = CORNERS.has(params.get("corner")) ? params.get("corner") : "top-right";
+  let sizePreset = Object.hasOwn(SCALES, params.get("size")) ? params.get("size") : "m";
+  try {
+    const savedCorner = localStorage.getItem("beaver-corner");
+    if (CORNERS.has(savedCorner)) corner = savedCorner;
+    const savedSize = localStorage.getItem("beaver-size");
+    if (Object.hasOwn(SCALES, savedSize)) sizePreset = savedSize;
+  } catch {}
   const logos = {"Claude Code": "claude", Codex: "codex", Devin: "devin", Antigravity: "antigravity"};
   const states = {
     working: ["↻", "working"], waiting: ["!", "needs you"],
@@ -28,10 +41,21 @@
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type, ...fields}));
   }
 
+  function applyLayout() {
+    const w = $("widget");
+    w.classList.toggle("top", corner.startsWith("top-"));
+    w.classList.toggle("left", corner.endsWith("-left"));
+    for (const key of ["s", "m", "l"]) w.classList.toggle("size-" + key, sizePreset === key);
+    if (customWidth >= 200 && customWidth <= 640) {
+      w.style?.setProperty("--panel-width", customWidth + "px");
+    }
+  }
+
   function size() {
     const box = $("widget").getBoundingClientRect();
     const width = Math.ceil(box.width), height = Math.ceil(box.height);
-    window.webkit?.messageHandlers?.beaver?.postMessage({width, height});
+    const scale = customScale >= 0.75 && customScale <= 1.5 ? customScale : SCALES[sizePreset];
+    window.webkit?.messageHandlers?.beaver?.postMessage({width, height, corner, scale});
   }
 
   // The service queues both questions and status cards. A status already in flight can arrive
@@ -201,6 +225,7 @@
   }
 
   function render() {
+    applyLayout();
     const rows = board?.rows || [];
     const needs = rows.some(row => row.state === "waiting") || !!choice?.answer_limit;
     $("pill").classList.toggle("needs", needs);
@@ -227,6 +252,12 @@
       $("rows").replaceChildren(...rows.map(rowButton));
       for (const button of $("sound").children) {
         button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+      }
+      for (const button of $("corner")?.children || []) {
+        button.setAttribute("aria-pressed", String(button.dataset.corner === corner));
+      }
+      for (const button of $("size")?.children || []) {
+        button.setAttribute("aria-pressed", String(button.dataset.size === sizePreset));
       }
     }
     hold();
@@ -316,6 +347,22 @@
       mode = button.dataset.mode;
       try { localStorage.setItem("beaver-sound", mode); } catch {}
       if (mode !== "talk") stopAudio();
+      render();
+    };
+  }
+  for (const button of $("corner")?.children || []) {
+    button.onclick = () => {
+      if (!CORNERS.has(button.dataset.corner)) return;
+      corner = button.dataset.corner;
+      try { localStorage.setItem("beaver-corner", corner); } catch {}
+      render();
+    };
+  }
+  for (const button of $("size")?.children || []) {
+    button.onclick = () => {
+      if (!Object.hasOwn(SCALES, button.dataset.size)) return;
+      sizePreset = button.dataset.size;
+      try { localStorage.setItem("beaver-size", sizePreset); } catch {}
       render();
     };
   }

@@ -36,7 +36,14 @@ button:enabled:active { filter: brightness(1.25); }
   align-items: flex-end;
   gap: 6px;
   width: max-content;
+  --panel-width: 280px;
+  --question-max: 300px;
 }
+#widget.top { flex-direction: column-reverse; }
+#widget.left { align-items: flex-start; }
+#widget.size-s { --panel-width: 240px; --question-max: 220px; }
+#widget.size-m { --panel-width: 280px; --question-max: 300px; }
+#widget.size-l { --panel-width: 360px; --question-max: 400px; }
 #pill {
   display: flex;
   align-items: center;
@@ -77,7 +84,7 @@ button:enabled:active { filter: brightness(1.25); }
 .panel {
   display: flex;
   flex-direction: column;
-  width: 252px;
+  width: var(--panel-width, 280px);
   border-radius: 12px;
   border: 1px solid var(--border);
   background: rgba(7, 16, 18, 0.94);
@@ -85,7 +92,9 @@ button:enabled:active { filter: brightness(1.25); }
 #card { position: relative; padding: 10px; gap: 8px; }
 @media (prefers-reduced-motion: no-preference) {
   #card { animation: rise .2s ease-out; }
+  #widget.top #card { animation-name: drop; }
   @keyframes rise { from { transform: translateY(6px); opacity: .5; } }
+  @keyframes drop { from { transform: translateY(-6px); opacity: .5; } }
 }
 header, #reply, #options, #sound { display: flex; align-items: center; gap: 6px; }
 header { font-size: 12px; color: #bcd0cc; }
@@ -105,7 +114,7 @@ header { font-size: 12px; color: #bcd0cc; }
 #title { max-width: 100%; font-size: 14px; font-weight: 600; }
 #detail { max-width: 100%; font-size: 12px; overflow-wrap: anywhere; }
 #project { max-width: 100%; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
-#question { line-height: 1.35; overflow-wrap: anywhere; white-space: pre-wrap; overflow: auto; max-height: 260px; }
+#question { line-height: 1.35; overflow-wrap: anywhere; white-space: pre-wrap; overflow: auto; max-height: var(--question-max, 300px); }
 #options { flex-wrap: wrap; }
 #options button, #sound button {
   flex: 1 1 42%;
@@ -145,3 +154,17 @@ header { font-size: 12px; color: #bcd0cc; }
 #rows .truncate { flex: 1; min-width: 0; }
 #rows small { font-size: 11px; }
 #sound button { min-height: 28px; font-size: 12px; color: #bcd0cc; }
+#layout { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+#corner, #size { display: flex; gap: 4px; }
+#corner { flex: 1; }
+#corner button, #size button {
+  flex: 1;
+  min-width: 26px;
+  min-height: 24px;
+  padding: 2px 5px;
+  background: #28383c;
+  font-size: 11px;
+  font-weight: 600;
+  color: #bcd0cc;
+}
+#corner button[aria-pressed="true"], #size button[aria-pressed="true"] { background: #203e3c; color: var(--mint); }

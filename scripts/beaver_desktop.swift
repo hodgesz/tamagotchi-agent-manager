@@ -33,16 +33,31 @@ final class BeaverView: WKWebView {
     }
 }
 
-func desktopSettings() -> (origin: URL, secret: String)? {
+struct DesktopSettings {
+    let origin: URL
+    let secret: String
+    let corner: String
+    let size: String
+    let width: Int?
+    let scale: Double?
+    let margin: CGFloat
+}
+
+func desktopSettings() -> DesktopSettings? {
     let binary = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
     let file = binary.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("backend/.env")
     guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+    let wanted: Set<String> = [
+        "BEAVER_SECRET", "WATCH_PORT",
+        "BEAVER_DESKTOP_CORNER", "BEAVER_DESKTOP_SIZE",
+        "BEAVER_DESKTOP_WIDTH", "BEAVER_DESKTOP_SCALE", "BEAVER_DESKTOP_MARGIN",
+    ]
     var settings: [String: String] = [:]
     for line in contents.split(whereSeparator: \.isNewline) {
         let pair = line.split(separator: "=", maxSplits: 1)
         guard pair.count == 2 else { continue }
         let key = pair[0].trimmingCharacters(in: .whitespaces)
-        guard key == "BEAVER_SECRET" || key == "WATCH_PORT" else { continue }
+        guard wanted.contains(key) else { continue }
         let value = pair[1].trimmingCharacters(in: .whitespaces)
         if let quote = value.first, quote == "\"" || quote == "'" {
             settings[key] = String(value.dropFirst().prefix { $0 != quote })
@@ -50,11 +65,26 @@ func desktopSettings() -> (origin: URL, secret: String)? {
             settings[key] = value.components(separatedBy: " #")[0].trimmingCharacters(in: .whitespaces)
         }
     }
-    guard let secret = settings["BEAVER_SECRET"], !secret.isEmpty,
-          let port = UInt16(ProcessInfo.processInfo.environment["WATCH_PORT"] ?? settings["WATCH_PORT"] ?? "8788"),
+    let env = ProcessInfo.processInfo.environment
+    func setting(_ key: String) -> String? {
+        if let v = env[key], !v.isEmpty { return v }
+        if let v = settings[key], !v.isEmpty { return v }
+        return nil
+    }
+    guard let secret = setting("BEAVER_SECRET"),
+          let port = UInt16(setting("WATCH_PORT") ?? "8788"),
           let origin = URL(string: "http://127.0.0.1:\(port)")
     else { return nil }
-    return (origin, secret)
+    let validCorners: Set<String> = ["top-right", "top-left", "bottom-right", "bottom-left"]
+    let rawCorner = (setting("BEAVER_DESKTOP_CORNER") ?? "top-right").lowercased()
+    let corner = validCorners.contains(rawCorner) ? rawCorner : "top-right"
+    let rawSize = (setting("BEAVER_DESKTOP_SIZE") ?? "m").lowercased()
+    let size = ["s", "m", "l"].contains(rawSize) ? rawSize : "m"
+    let width = setting("BEAVER_DESKTOP_WIDTH").flatMap { Int($0) }.map { max(200, min(640, $0)) }
+    let scale = setting("BEAVER_DESKTOP_SCALE").flatMap { Double($0) }.map { max(0.75, min(1.5, $0)) }
+    let margin = CGFloat(setting("BEAVER_DESKTOP_MARGIN").flatMap { Double($0) } ?? 16.0)
+    return DesktopSettings(origin: origin, secret: secret, corner: corner, size: size,
+                           width: width, scale: scale, margin: max(0, min(120, margin)))
 }
 
 // Only the listener on the configured port may answer the challenge.
@@ -101,6 +131,10 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
     var page: URL?
     var view: BeaverView!
     var retry = 0.25
+    var corner = "top-right"
+    var scale: CGFloat = 1.0
+    var margin: CGFloat = 16.0
+    var lastCssSize = NSSize(width: 280, height: 34)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let mainMenu = NSMenu()
@@ -146,7 +180,7 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
 
     // run.sh starts us before the service. On first launch even the settings file may not exist yet.
     func load() {
-        guard let (origin, secret) = desktopSettings() else {
+        guard let cfg = desktopSettings() else {
             if follow { retryLoad() }
             else {
                 fputs("Check BEAVER_SECRET and WATCH_PORT in backend/.env.\n", stderr)
@@ -154,10 +188,19 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             }
             return
         }
+        corner = cfg.corner
+        margin = cfg.margin
+        if let s = cfg.scale { scale = CGFloat(s) }
         Task {
-            guard await provesSecret(origin, secret: secret),
-                  let token = secret.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-                  let url = URL(string: "/desktop?token=\(token)", relativeTo: origin)?.absoluteURL else {
+            guard await provesSecret(cfg.origin, secret: cfg.secret),
+                  let token = cfg.secret.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+                retryLoad()
+                return
+            }
+            var query = "token=\(token)&corner=\(cfg.corner)&size=\(cfg.size)"
+            if let w = cfg.width { query += "&width=\(w)" }
+            if let s = cfg.scale { query += "&scale=\(s)" }
+            guard let url = URL(string: "/desktop?\(query)", relativeTo: cfg.origin)?.absoluteURL else {
                 retryLoad()
                 return
             }
@@ -214,19 +257,33 @@ final class Desktop: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WK
             }
         } else if let width = body["width"] as? CGFloat, let height = body["height"] as? CGFloat,
                   width > 0, height > 0 {
-            position(NSSize(width: width, height: height))
+            if let c = body["corner"] as? String,
+               ["top-right", "top-left", "bottom-right", "bottom-left"].contains(c) {
+                corner = c
+            }
+            if let s = body["scale"] as? CGFloat, s >= 0.75, s <= 1.5 {
+                scale = s
+            }
+            if view.pageZoom != scale {
+                view.pageZoom = scale
+            }
+            lastCssSize = NSSize(width: width, height: height)
+            position(lastCssSize)
             if !panel.isVisible { panel.orderFrontRegardless() }
         }
     }
 
-    func position(_ size: NSSize) {
+    func position(_ cssSize: NSSize) {
         guard let screen = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame else { return }
-        panel.setFrame(NSRect(x: screen.maxX - size.width - 16, y: screen.minY + 16,
-                              width: size.width, height: size.height), display: true)
+        let w = ceil(cssSize.width * scale)
+        let h = ceil(cssSize.height * scale)
+        let x = corner.hasSuffix("-left") ? screen.minX + margin : screen.maxX - w - margin
+        let y = corner.hasPrefix("top-") ? screen.maxY - h - margin : screen.minY + margin
+        panel.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
-        position(panel.frame.size)
+        position(lastCssSize)
     }
 }
 
