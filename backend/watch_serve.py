@@ -463,7 +463,7 @@ def create_watch_app(
     orders_test: bool = True, doordash_file: Path | None = None, beaver: BeaverMood | None = None,
     screen_locked=None, suggester: ReplySuggester | None = None, triage: bool = True,
     approvals_beyond: bool = False, tasks_beyond: bool = False,
-    antigravity_root: Path | None = None,
+    antigravity_root: Path | None = None, antigravity_cli: str | Path | None = None,
 ) -> FastAPI:
     """`agent_day`: an agent_day.AgentDay, so today's agent time and tokens come from the agents' logs (main passes one).
     `tasks`: voice tasks (task_manager.py), off when None.
@@ -666,7 +666,8 @@ def create_watch_app(
     codex_files = CodexSessions(watcher, codex_sessions, codex_index, clock=clock,
                                 owned=(lambda thread: task_manager.owns_thread(thread)) if tasks is not None else None)
     codex = CodexNotify(watcher, codex_index, sessions=codex_files if codex_sessions else None)
-    antigravity = AntigravityHooks(watcher, antigravity_root)
+    antigravity = AntigravityHooks(watcher, antigravity_root,
+                                   owned=(lambda sid: task_manager.owns_antigravity(sid)) if tasks is not None else None)
     if state_file is not None and state_file.exists():
         try:
             saved = json.loads(state_file.read_text())
@@ -1094,9 +1095,29 @@ def create_watch_app(
         if not gate.enabled or not isinstance(sid, str) or not sid or (near and not device.has_boards()):
             await antigravity.handle(payload)
             return Response(status_code=200)
-        # Map Antigravity run_command -> Bash so Approvals' spoken/screen safety rules apply identically.
+        # Map Antigravity tool calls -> Claude equivalents so Approvals' spoken/screen safety rules apply identically.
         if raw_tool == "run_command" and isinstance(raw_args.get("CommandLine"), str):
             tool_name, tool_input = "Bash", {"command": raw_args["CommandLine"]}
+        elif raw_tool in ("write_file", "write_to_file"):
+            tool_name = "Write"
+            tool_input = {
+                "file_path": raw_args.get("Path") or raw_args.get("TargetFile") or "",
+                "content": raw_args.get("Content") or raw_args.get("CodeContent") or "",
+            }
+        elif raw_tool in ("edit_file", "replace_file_content", "multi_replace_file_content"):
+            tool_name = "Edit"
+            raw_edits = raw_args.get("Edits") or raw_args.get("ReplacementChunks")
+            if isinstance(raw_edits, list):
+                edits = [{"old_string": str(e.get("Target") or e.get("TargetContent") or ""),
+                          "new_string": str(e.get("Replacement") or e.get("ReplacementContent") or "")}
+                         for e in raw_edits if isinstance(e, dict)]
+                tool_input = {"file_path": raw_args.get("Path") or raw_args.get("TargetFile") or "", "edits": edits}
+            else:
+                tool_input = {
+                    "file_path": raw_args.get("Path") or raw_args.get("TargetFile") or "",
+                    "old_string": str(raw_args.get("Target") or raw_args.get("TargetContent") or ""),
+                    "new_string": str(raw_args.get("Replacement") or raw_args.get("ReplacementContent") or ""),
+                }
         else:
             tool_name, tool_input = raw_tool, raw_args
         cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
@@ -1498,6 +1519,12 @@ def create_watch_app(
                 log.exception("could not send to Devin")
                 await watcher.say("I could not reach Devin. Nothing was sent.", True)
             return
+        if source == "antigravity" and antigravity_cli and re.fullmatch(r"[0-9a-f-]{36}", sid):
+            if still is not None and not still():
+                await watcher.say("That reply is out of date. Nothing was sent.")
+                return
+            await antigravity_cli_delivery(sid, text)
+            return
         if not DESKTOP:
             await watcher.say("Copied. Paste it in the chat with Command V, then Enter.")
             return
@@ -1506,6 +1533,52 @@ def create_watch_app(
                 await watcher.say("That reply is out of date. Nothing was sent.")
                 return
             await desktop_delivery(key, source, sid, text)
+
+    async def antigravity_cli_delivery(sid: str, text: str) -> None:
+        """Resume an idle Antigravity conversation directly via `agy --conversation <id> -p=...`."""
+        name = watcher.names("antigravity").get(sid, "Antigravity")
+        await watcher.update("antigravity", sid, name=name, state="working", detail="", quiet=True)
+        await watcher.say(f"Sent to Antigravity on {name}.")
+
+        async def run_followup() -> None:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    str(antigravity_cli), "--conversation", sid, "--output-format", "stream-json",
+                    "--disable-slash-commands", f"-p={text}",
+                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), 600)
+            except asyncio.TimeoutError:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                await watcher.update("antigravity", sid, name=name, state="error", detail="Follow-up timed out")
+                return
+            except Exception:
+                log.exception("could not resume Antigravity %s", sid[:8])
+                await watcher.update("antigravity", sid, name=name, state="error", detail="Could not reach agy")
+                return
+            result = None
+            for line in stdout.decode(errors="replace").splitlines():
+                try:
+                    evt = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(evt, dict) and evt.get("event") == "result" and isinstance(evt.get("result"), dict):
+                    result = evt["result"]
+            if proc.returncode == 0 and result and result.get("status") == "SUCCESS":
+                reply = str(result.get("response") or "").strip()
+                q = question_in(reply, context=True)
+                if q:
+                    await watcher.update("antigravity", sid, name=name, state="waiting", detail=q, fresh=True, message=reply)
+                else:
+                    await watcher.update("antigravity", sid, name=name, state="finished", detail="", message=reply)
+            else:
+                err = str((result or {}).get("error") or stderr.decode(errors="replace").strip() or "Follow-up failed")
+                await watcher.update("antigravity", sid, name=name, state="error", detail=err[:120])
+
+        task = asyncio.create_task(run_followup())
+        background.add(task)
+        task.add_done_callback(background.discard)
 
     desktop_lock = asyncio.Lock()
 
@@ -2113,7 +2186,9 @@ def task_settings(host: str, *, allow_dispatch: bool, devin_answers: bool) -> Ta
     claude = Pinned.at(found, cli_version(Path(found)) if found else "")
     codex_path = codex_cli()
     codex = Pinned.at(codex_path, cli_version(codex_path))
-    for name, pinned in (("Claude Code", claude), ("Codex", codex)):
+    agy_found = shutil.which("agy")
+    antigravity = Pinned.at(agy_found, cli_version(Path(agy_found)) if agy_found else "")
+    for name, pinned in (("Claude Code", claude), ("Codex", codex), ("Antigravity", antigravity)):
         log.info("tasks: %s %s", name, f"{pinned.path} {pinned.version}" if pinned else "not found")
     model = None
     if os.getenv("OPENAI_API_KEY"):
@@ -2124,8 +2199,8 @@ def task_settings(host: str, *, allow_dispatch: bool, devin_answers: bool) -> Ta
           flush=True)
     return TaskSettings(
         run_dir=Path(os.getenv("BEAVER_RUN_DIR", LAB / "run")), targets=targets, default_alias=default, claude=claude,
-        codex=codex, codex_model=os.getenv("BEAVER_CODEX_MODEL", CODEX_MODEL), model=model, easy_yes=easy_yes,
-        allow_devin=allow_dispatch, devin_answers=devin_answers,
+        codex=codex, antigravity=antigravity, codex_model=os.getenv("BEAVER_CODEX_MODEL", CODEX_MODEL), model=model,
+        easy_yes=easy_yes, allow_devin=allow_dispatch, devin_answers=devin_answers,
     )
 
 
@@ -2246,7 +2321,7 @@ def main() -> None:
         triage=os.getenv("BEAVER_TRIAGE", "true").strip().lower() != "false",
         state_file=Path(os.getenv("BEAVER_RUN_DIR", LAB / "run")) / "sessions.json",
         transcripts=transcripts, codex_sessions=codex_home / "sessions", codex_index=codex_home / "session_index.jsonl",
-        antigravity_root=Path.home() / ".gemini",
+        antigravity_root=Path.home() / ".gemini", antigravity_cli=shutil.which("agy"),
         smart_silence=os.getenv("BEAVER_SMART_SILENCE", "true").lower() != "false", idle_seconds=mac_idle_seconds,
         codex_limits=CodexLimits(codex_cli()),
         agent_day=AgentDay(transcripts, codex_home / "sessions", antigravity_root=Path.home() / ".gemini"),
