@@ -122,6 +122,25 @@ def headless_claude() -> bool:
     return False
 
 
+def headless_antigravity() -> bool:
+    pid = os.getppid()
+    try:
+        for _ in range(8):
+            if pid <= 1:
+                break
+            args = process_args(pid)
+            if args:
+                exe = Path(args[0])
+                if exe.name in ("agy", "antigravity"):
+                    flags = args[1:args.index("--")] if "--" in args else args[1:]
+                    return any(f in ("-p", "--print", "--prompt") or f.startswith(("-p=", "--print=", "--prompt="))
+                               for f in flags)
+            pid = parent_pid(pid)
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def with_terminal(kind: str, body: bytes) -> bytes:
     """Only look up a terminal on chat events. Tool calls keep their original body."""
     if kind not in ("claude", "stop", "codex", "codex-stop", "antigravity", "antigravity-stop"):
@@ -154,6 +173,8 @@ def main() -> int:
         return 0
     body = sys.argv[2].encode() if kind == "codex" and len(sys.argv) > 2 else sys.stdin.buffer.read()
     if kind in ("claude", "permission", "stop", "rewake") and headless_claude():
+        return 0
+    if kind in ("antigravity", "antigravity-stop", "antigravity-permission") and headless_antigravity():
         return 0
     key = shared_secret()
     path, timeout = ROUTES[kind]

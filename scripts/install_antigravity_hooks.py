@@ -2,7 +2,7 @@
 """Add or remove the Busy Beaver hooks in Antigravity CLI's global hooks file (~/.gemini/config/hooks.json).
 
     python3 scripts/install_antigravity_hooks.py             add the hooks (keeps a backup of the file)
-    python3 scripts/install_antigravity_hooks.py --approvals   also gate run_command through Busy Beaver approvals
+    python3 scripts/install_antigravity_hooks.py --approvals   also gate shell & file edits through Busy Beaver approvals
     python3 scripts/install_antigravity_hooks.py --no-answers  notify only; questions are not answered from the beaver
     python3 scripts/install_antigravity_hooks.py --remove    remove only the "busy-beaver" hook entry
     python3 scripts/install_antigravity_hooks.py --dry-run   print only the hook changes, write nothing
@@ -32,7 +32,10 @@ def build_spec(*, answers: bool, approvals: bool = False) -> dict:
         "Stop": [{"type": "command", "command": STOP if answers else HOOK, "timeout": 90 if answers else 5}],
     }
     if approvals:
-        spec["PreToolUse"] = [{"matcher": "run_command", "hooks": [{"type": "command", "command": ASK, "timeout": 120}]}]
+        spec["PreToolUse"] = [{
+            "matcher": "run_command|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content",
+            "hooks": [{"type": "command", "command": ASK, "timeout": 120}],
+        }]
     return spec
 
 
@@ -43,7 +46,7 @@ def main() -> None:
     parser.add_argument("--no-answers", action="store_true",
                         help="a turn that ends on a question does not wait for your answer on the beaver")
     parser.add_argument("--approvals", action="store_true",
-                        help="gate run_command tool calls through Busy Beaver Yes/No approvals")
+                        help="gate shell commands and file edits through Busy Beaver Yes/No approvals")
     config_dir = Path(os.getenv("ANTIGRAVITY_CONFIG_DIR") or Path.home() / ".gemini" / "config").expanduser()
     parser.add_argument("--hooks", type=Path, default=config_dir / "hooks.json")
     args = parser.parse_args()

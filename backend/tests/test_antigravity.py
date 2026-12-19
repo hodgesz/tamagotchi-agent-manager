@@ -207,10 +207,12 @@ def test_install_antigravity_hooks_preserves_other_hooks(tmp_path):
     assert no_ans["busy-beaver"]["Stop"][0]["command"].endswith("antigravity_hook.sh")
     assert "PreToolUse" not in no_ans["busy-beaver"]
 
-    # --approvals adds PreToolUse run_command gate
+    # --approvals adds PreToolUse shell & file-edit gate
     subprocess.run([sys.executable, str(installer), "--hooks", str(hooks_file), "--approvals"], check=True)
     with_appr = json.loads(hooks_file.read_text())
-    assert with_appr["busy-beaver"]["PreToolUse"][0]["matcher"] == "run_command"
+    assert "run_command" in with_appr["busy-beaver"]["PreToolUse"][0]["matcher"]
+    assert "edit_file" in with_appr["busy-beaver"]["PreToolUse"][0]["matcher"]
+    assert "write_file" in with_appr["busy-beaver"]["PreToolUse"][0]["matcher"]
     assert with_appr["busy-beaver"]["PreToolUse"][0]["hooks"][0]["command"].endswith("antigravity_permission_hook.sh")
 
     # --remove removes only busy-beaver
@@ -348,4 +350,162 @@ def test_agent_day_counts_antigravity_time_and_tokens(tmp_path):
     os.utime(log, (now - 600, now - 600))
     view = AgentDay(None, None, clock=lambda: now, antigravity_root=root).refresh()
     assert view == {"busy": 600, "agents": 600, "peak": 1, "tokens": 3000}
+
+
+def test_headless_antigravity_filter(monkeypatch):
+    monkeypatch.syspath_prepend(str(LAB / "scripts"))
+    import beaver_hook
+
+    monkeypatch.setattr(beaver_hook, "parent_pid", lambda pid: 0)
+    monkeypatch.setattr(beaver_hook, "process_args", lambda pid: ["/Users/me/.local/bin/agy", "-p=hello"])
+    assert beaver_hook.headless_antigravity() is True
+    monkeypatch.setattr(beaver_hook, "process_args", lambda pid: ["/Users/me/.local/bin/agy", "--print", "hi"])
+    assert beaver_hook.headless_antigravity() is True
+    monkeypatch.setattr(beaver_hook, "process_args", lambda pid: ["/Users/me/.local/bin/agy"])
+    assert beaver_hook.headless_antigravity() is False
+
+
+def test_antigravity_permission_hook_handles_edit_and_write_tools(tmp_path):
+    root = tmp_path / ".gemini"
+    app = create_watch_app(SECRET, usage_file=None, approvals=True, approval_seconds=10, antigravity_root=root)
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?token={SECRET}") as ws:
+            ws.send_json({"type": "hello", "stream": True, "board": True})
+            nonce = f"{int(time.time())}.{os.urandom(6).hex()}"
+            body = json.dumps({
+                "hookEventName": "PreToolUse",
+                "conversationId": "conv-edit",
+                "cwd": str(tmp_path),
+                "lastUserInput": "Update app.py",
+                "toolCall": {
+                    "id": "t-edit",
+                    "name": "edit_file",
+                    "args": {"Path": str(tmp_path / "app.py"), "Target": "a = 1", "Replacement": "a = 2"},
+                },
+            }).encode()
+            out = {}
+
+            def call_perm():
+                out["resp"] = client.post("/hook/antigravity/permission", content=body, headers=_signed_headers(body, nonce))
+
+            t = threading.Thread(target=call_perm)
+            t.start()
+            card_id = None
+            for _ in range(40):
+                msg = ws.receive_json()
+                if msg.get("type") == "choice" and msg.get("agent") == "Antigravity":
+                    card_id = msg["id"]
+                    assert "app.py" in msg["question"]
+                    assert msg["options"] == ["Yes", "No"]
+                    ws.send_json({"type": "choose", "id": card_id, "index": 0})
+                    break
+            t.join(timeout=10)
+            assert card_id is not None
+            assert out["resp"].status_code == 200 and out["resp"].json() == {"decision": "allow"}
+
+
+def test_idle_antigravity_followup_uses_agy_cli(tmp_path):
+    fake_agy = tmp_path / "agy"
+    args_log = tmp_path / "args.json"
+    sid = "11111111-1111-1111-1111-111111111111"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        f"import json, sys\n"
+        f"from pathlib import Path\n"
+        f"Path({str(args_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        f"print(json.dumps({{'event': 'result', 'result': {{'conversation_id': {sid!r}, "
+        f"'status': 'SUCCESS', 'response': 'Done with the follow-up.'}}}}))\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    root = tmp_path / ".gemini"
+    transcript = _write_transcript(
+        root / "antigravity-cli" / "brain" / sid / "transcript.jsonl",
+        [{"type": "PLANNER_RESPONSE", "content": "Should I add a README note?"}],
+    )
+    app = create_watch_app(SECRET, usage_file=None, antigravity_root=root, antigravity_cli=fake_agy)
+    with TestClient(app) as client:
+        body = json.dumps({
+            "hookEventName": "Stop",
+            "conversationId": sid,
+            "cwd": str(tmp_path),
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "lastUserInput": "Build feature",
+            "transcriptPath": str(transcript),
+        }).encode()
+        assert client.post("/hook/antigravity", content=body, headers=_signed_headers(body)).status_code == 200
+        assert app.state.watcher.state_of("antigravity", sid) == "waiting"
+        with client.websocket_connect(f"/ws?token={SECRET}") as ws:
+            ws.send_json({"type": "hello", "stream": True, "board": True})
+
+            def trigger_reply():
+                with client.websocket_connect(f"/watch/ws?token={SECRET}") as watch_ws:
+                    watch_ws.receive_json()
+                    watch_ws.send_json({"type": "say", "text": "Now add a README note"})
+                    time.sleep(0.5)
+
+            t = threading.Thread(target=trigger_reply)
+            t.start()
+            sent_draft = False
+            for _ in range(40):
+                msg = ws.receive_json()
+                if msg.get("type") == "choice" and msg.get("options") == ["Send", "Delete"]:
+                    ws.send_json({"type": "choose", "id": msg["id"], "index": 0})
+                    sent_draft = True
+                    break
+            t.join(timeout=10)
+            assert sent_draft
+            deadline = time.time() + 5.0
+            while not args_log.exists() and time.time() < deadline:
+                time.sleep(0.05)
+            assert args_log.exists()
+            called = json.loads(args_log.read_text())
+            assert "--conversation" in called and sid in called
+            assert "-p=Now add a README note" in called
+
+
+def test_antigravity_voice_task_parser_and_runner(tmp_path):
+    from targets import Target
+    from task_parser import Proposal, parse_task
+    from task_runners import AntigravityRun, antigravity_argv, antigravity_resume_argv
+
+    target = Target(alias="webapp", path=tmp_path, subdir="", spoken=("web app",), fix_allowed=True,
+                    github="", deploys_on_merge=False)
+    parsed = asyncio.run(parse_task("Antigravity, investigate webapp, why the checkout test flakes", [target], "webapp"))
+    assert isinstance(parsed, Proposal) and parsed.agent == "antigravity" and parsed.mode == "investigate"
+    parsed2 = asyncio.run(parse_task("New task: agy, fix webapp, patch the retry loop", [target], "webapp"))
+    assert isinstance(parsed2, Proposal) and parsed2.agent == "antigravity" and parsed2.mode == "fix"
+
+    assert "--mode" in antigravity_argv("investigate", "check logs") and "plan" in antigravity_argv("investigate", "check logs")
+    assert "accept-edits" in antigravity_argv("fix", "patch bug")
+    assert antigravity_resume_argv("cid-1", "Yes.", "investigate")[:2] == ["--conversation", "cid-1"]
+
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        f"import json, os\n"
+        f"print(json.dumps({{'event': 'init', 'conversation_id': 'ag-task-1', 'init': {{'cwd': os.getcwd()}}}}))\n"
+        f"print(json.dumps({{'event': 'step_update', 'step_update': {{'step_type': 'grep_search', 'state': 'ACTIVE'}}}}))\n"
+        f"print(json.dumps({{'event': 'result', 'result': {{'conversation_id': 'ag-task-1', 'status': 'SUCCESS', 'response': 'Found the race condition.'}}}}))\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    seen = {"sid": "", "steps": [], "done": None}
+
+    async def run_it():
+        async def on_session(s): seen["sid"] = s
+        async def on_step(s): seen["steps"].append(s)
+        async def on_done(ok, text, fail): seen["done"] = (ok, text, fail)
+        r = AntigravityRun(fake_agy, tmp_path, "investigate", antigravity_argv("investigate", "check"),
+                           on_session=on_session, on_step=on_step, on_done=on_done)
+        await r.start()
+        await r._watcher
+
+    asyncio.run(run_it())
+    assert seen["sid"] == "ag-task-1"
+    assert seen["steps"] == ["using grep search"]
+    assert seen["done"] == (True, "Found the race condition.", "")
+    assert "kLogo_antigravity[484]" in (LAB / "firmware" / "src" / "logos.h").read_text()
+
 

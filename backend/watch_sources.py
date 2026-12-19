@@ -1172,9 +1172,11 @@ class AntigravityHooks:
     scripts/antigravity_stop_hook.sh for Stop (scripts/install_antigravity_hooks.py does it).
     """
 
-    def __init__(self, watcher: Watcher, root: Path | None = Path.home() / ".gemini"):
+    def __init__(self, watcher: Watcher, root: Path | None = Path.home() / ".gemini",
+                 *, owned: Callable[[str], bool] | None = None):
         self._watcher = watcher
         self._root = root
+        self._owned = owned
         self._transcripts = AntigravityTranscripts(root)
         self._paths: dict[str, str] = {}
         self._titled: set[str] = set()
@@ -1243,6 +1245,13 @@ class AntigravityHooks:
                 continue
             sid = path.parents[2].name  # brain/<conversation_id>/.system_generated/logs/transcript.jsonl
             if not sid or sid in live:
+                continue
+            if self._owned and self._owned(sid):
+                current = self._watcher.session("antigravity", sid)
+                if current and current.transcript_only:
+                    self._discovered.discard(sid)
+                    self._paths.pop(sid, None)
+                    await self._watcher.remove("antigravity", sid)
                 continue
             at = turn.at if turn.at is not None else stamp[1] / 1e9
             if at < since:
