@@ -65,7 +65,7 @@ from targets import load_targets
 from task_manager import CODEX_MODEL, Pinned, TaskManager, TaskSettings
 from watch import CARD_SECONDS, Suggestion, Watcher
 from watch_sources import (
-    CHOOSE_ON_SCREEN, EYES, ClaudeHooks, CodexNotify, CodexSessions, DemoDevin, DevinPoller,
+    AntigravityHooks, CHOOSE_ON_SCREEN, EYES, ClaudeHooks, CodexNotify, CodexSessions, DemoDevin, DevinPoller,
     has_background_work, question_in, yes_no,
 )
 
@@ -463,6 +463,7 @@ def create_watch_app(
     orders_test: bool = True, doordash_file: Path | None = None, beaver: BeaverMood | None = None,
     screen_locked=None, suggester: ReplySuggester | None = None, triage: bool = True,
     approvals_beyond: bool = False, tasks_beyond: bool = False,
+    antigravity_root: Path | None = None,
 ) -> FastAPI:
     """`agent_day`: an agent_day.AgentDay, so today's agent time and tokens come from the agents' logs (main passes one).
     `tasks`: voice tasks (task_manager.py), off when None.
@@ -652,7 +653,7 @@ def create_watch_app(
 
     async def suggest(agent: str, name: str, message: str) -> Suggestion | None:
         # Dec 15: triage shares this call. Keep read-only turns on this Mac and let them alert as usual.
-        if agent in ("Claude Code", "Codex") or (agent == "Devin" and devin_answers):
+        if agent in ("Claude Code", "Codex", "Antigravity") or (agent == "Devin" and devin_answers):
             return await suggester.suggest(agent, name, message)
         return None
 
@@ -665,6 +666,7 @@ def create_watch_app(
     codex_files = CodexSessions(watcher, codex_sessions, codex_index, clock=clock,
                                 owned=(lambda thread: task_manager.owns_thread(thread)) if tasks is not None else None)
     codex = CodexNotify(watcher, codex_index, sessions=codex_files if codex_sessions else None)
+    antigravity = AntigravityHooks(watcher, antigravity_root)
     if state_file is not None and state_file.exists():
         try:
             saved = json.loads(state_file.read_text())
@@ -936,7 +938,7 @@ def create_watch_app(
     # Agent logos for the card: the icons of the agents' own Mac apps (web/logos). Only known names are served.
     @app.get("/logos/{name}.png")
     async def logo(name: str) -> FileResponse:
-        if name not in ("claude", "codex", "openai", "devin"):
+        if name not in ("claude", "codex", "openai", "devin", "antigravity"):
             raise HTTPException(404)
         return static(WEB / "logos" / f"{name}.png")
 
@@ -1063,6 +1065,13 @@ def create_watch_app(
         payload, _ = await hook_payload(request)
         remember_terminal("codex", payload.get("thread-id"), payload)
         await codex.handle(payload)
+        return {"ok": True}
+
+    @app.post("/hook/antigravity")
+    async def antigravity_hook(request: Request) -> dict:
+        payload, _ = await hook_payload(request)
+        remember_terminal("antigravity", payload.get("conversationId"), payload)
+        await antigravity.handle(payload)
         return {"ok": True}
 
     @app.post("/hook/claude/permission")
@@ -1264,6 +1273,9 @@ def create_watch_app(
                 return await open_terminal(bundle, tty)
             if re.fullmatch(r"[0-9a-f-]{36}", sid):
                 url = f"codex://threads/{sid}"
+        elif source == "antigravity":
+            if bundle:
+                return await open_terminal(bundle, tty)
         elif source == "devin" and devin_pages is not None:
             # Devin waits on you: its session page in your browser (Sahar, Dec 15). Opening a sleeping session wakes it.
             url = devin_pages.get(sid) or (f"https://app.devin.ai/sessions/{sid.removeprefix('devin-')}"
@@ -1371,7 +1383,7 @@ def create_watch_app(
         if session is None:
             await watcher.say("That chat is unavailable. Nothing sent.")
             return
-        agent = {"claude": "Claude Code", "codex": "Codex", "devin": "Devin"}.get(source, "the agent")
+        agent = {"claude": "Claude Code", "codex": "Codex", "devin": "Devin", "antigravity": "Antigravity"}.get(source, "the agent")
         sent = await review_draft(sid, text, agent, session.name, key=key)
         if sent:
             await deliver_text(key, sent)
@@ -1681,6 +1693,8 @@ def create_watch_app(
                 await claude.set_detail(sid, question)
             elif agent == "Codex" and watcher.state_of("codex", sid) == "waiting":
                 await watcher.update("codex", sid, name=name, state="waiting", detail=question)
+            elif agent == "Antigravity" and watcher.state_of("antigravity", sid) == "waiting":
+                await antigravity.set_detail(sid, question)
             return None
         finally:
             choices.pop(card_id, None)
@@ -1752,6 +1766,40 @@ def create_watch_app(
         if nonce:  # the hook prints only an answer signed for its own nonce
             headers["X-Beaver-Sig"] = hmac.new(secret.encode(), b"response:" + nonce.encode() + body, hashlib.sha256).hexdigest()
         return Response(content=body, media_type="application/json", headers=headers)
+
+    def signed_antigravity_continue(nonce: str | None, text: str) -> Response:
+        """Antigravity Stop hook output: strict protojson {"decision": "continue", "reason": ...}."""
+        body = json.dumps({"decision": "continue", "reason": text}).encode()
+        headers = {}
+        if nonce:
+            headers["X-Beaver-Sig"] = hmac.new(secret.encode(), b"response:" + nonce.encode() + body, hashlib.sha256).hexdigest()
+        return Response(content=body, media_type="application/json", headers=headers)
+
+    @app.post("/hook/antigravity/stop")
+    async def antigravity_stop(request: Request) -> Response:
+        """Blocking Stop hook for Antigravity CLI: waits up to ANSWER_SECONDS for your answer when a turn ends
+        on a question, returning {"decision": "continue", "reason": ...} so the same session continues."""
+        payload, nonce = await hook_payload(request)
+        sid = payload.get("conversationId")
+        remember_terminal("antigravity", sid, payload)
+        last_message = await antigravity.last_message(payload)
+        question = question_in(last_message, context=True)
+        readable = bool(question) and question != EYES
+        wait = await antigravity.handle({**payload, "_beaver_choice": readable, "_beaver_message": last_message})
+        if not isinstance(sid, str) or not sid or not readable or watcher.state_of("antigravity", sid) != "waiting":
+            return Response(status_code=200)
+        name = watcher.names("antigravity").get(sid, "Antigravity")
+        labels, extra = answer_buttons(question)
+        text = await ask_on_device(sid, question, labels, ANSWER_SECONDS, agent="Antigravity", name=name, extra=extra,
+                                   wait=wait, still=lambda: same_wait("antigravity", sid, wait), key=f"antigravity:{sid}")
+        if text is None:
+            return Response(status_code=200)
+        if await hook_gone(request, f"antigravity:{sid}", text):
+            await antigravity.set_detail(sid, question)
+            return Response(status_code=200)
+        log.info("answered antigravity %s from the beaver", sid[:8])
+        await watcher.update("antigravity", sid, name=name, state="working", quiet=True)
+        return signed_antigravity_continue(nonce, text)
 
     @app.get("/tts/{filename}")
     async def tts(filename: str, request: Request, token: str = "") -> FileResponse:
@@ -2107,7 +2155,7 @@ def main() -> None:
     logging.basicConfig()
     log.setLevel(logging.INFO)
     tasks = task_settings(host, allow_dispatch=allow_dispatch, devin_answers=devin_answers)
-    sources = "Claude Code hooks and transcripts, Codex notify and rollouts" + (
+    sources = "Claude Code hooks and transcripts, Codex notify and rollouts, Antigravity hooks" + (
         ", Devin demo" if args.demo else ", Devin" if devin_client else "")
     print(
         f"Watcher  http://{host}:{port}/   Device  http://{host}:{port}/device   (./run.sh open adds the token)\n"
@@ -2133,6 +2181,7 @@ def main() -> None:
         triage=os.getenv("BEAVER_TRIAGE", "true").strip().lower() != "false",
         state_file=Path(os.getenv("BEAVER_RUN_DIR", LAB / "run")) / "sessions.json",
         transcripts=transcripts, codex_sessions=codex_home / "sessions", codex_index=codex_home / "session_index.jsonl",
+        antigravity_root=Path.home() / ".gemini",
         smart_silence=os.getenv("BEAVER_SMART_SILENCE", "true").lower() != "false", idle_seconds=mac_idle_seconds,
         codex_limits=CodexLimits(codex_cli()), agent_day=AgentDay(transcripts, codex_home / "sessions"), tasks=tasks,
         # v1 (Dec 1): no GitHub screens; BEAVER_V1=false brings Queue, The dam, Today and Night back.

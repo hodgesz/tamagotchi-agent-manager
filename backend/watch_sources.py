@@ -1,4 +1,4 @@
-"""Claude Code, Codex, and Devin session sources for the Watcher."""
+"""Claude Code, Codex, Antigravity, and Devin session sources for the Watcher."""
 from __future__ import annotations
 
 import asyncio
@@ -1083,6 +1083,151 @@ class DevinPoller:
                 if retry_after is not None:
                     delay = max(delay, retry_after)
             await asyncio.sleep(delay)
+
+
+class AntigravityTranscripts:
+    """Reads the latest assistant message from an Antigravity CLI transcript.jsonl under `root`."""
+
+    def __init__(self, root: Path | None):
+        self._root = root.resolve() if root else None
+
+    def _resolve(self, path: object) -> Path | None:
+        if self._root is None or not isinstance(path, str) or not path.endswith(".jsonl"):
+            return None
+        try:
+            real = Path(path).resolve()
+            real.relative_to(self._root)
+            return real
+        except (OSError, ValueError):
+            return None
+
+    def last_message(self, path: object) -> str:
+        """The final assistant reply text for the current turn, or '' if unavailable."""
+        real = self._resolve(path)
+        if real is None:
+            return ""
+        try:
+            start = max(0, real.stat().st_size - TAIL_BYTES)
+            _, chunk = log_chunk(real, start, TAIL_BYTES)
+        except OSError:
+            return ""
+        for entry in records(reversed(chunk.split(b"\n")), (b'"PLANNER_RESPONSE"', b'"USER_INPUT"')):
+            kind = entry.get("type")
+            if kind == "USER_INPUT":
+                break  # do not leak an earlier turn's assistant message
+            if kind == "PLANNER_RESPONSE":
+                content = entry.get("content")
+                if isinstance(content, str) and content.strip():
+                    return content.strip()
+        return ""
+
+
+class AntigravityHooks:
+    """Turns Antigravity CLI lifecycle hook events (~/.gemini/config/hooks.json) into Watcher updates.
+
+    Install scripts/antigravity_hook.sh for SessionStart, PreInvocation, PostToolUse, and
+    scripts/antigravity_stop_hook.sh for Stop (scripts/install_antigravity_hooks.py does it).
+    """
+
+    def __init__(self, watcher: Watcher, root: Path | None = Path.home() / ".gemini"):
+        self._watcher = watcher
+        self._transcripts = AntigravityTranscripts(root)
+        self._paths: dict[str, str] = {}
+        self._titled: set[str] = set()
+
+    @staticmethod
+    def _prompt_title(raw: object) -> str:
+        if not isinstance(raw, str) or not raw.strip():
+            return ""
+        match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw, flags=re.S)
+        text = match.group(1) if match else raw
+        text = " ".join(text.split())
+        if not text:
+            return ""
+        return text if len(text) <= TITLE_CHARS else text[: TITLE_CHARS - 3].rstrip() + "..."
+
+    def _name(self, sid: str, cwd: str, prompt: object) -> str:
+        names = self._watcher.names("antigravity")
+        if sid in self._titled and sid in names and names[sid]:
+            return names[sid]
+        title = self._prompt_title(prompt)
+        if title:
+            self._titled.add(sid)
+            return title
+        if sid in names and names[sid]:
+            return names[sid]
+        base = os.path.basename(cwd.rstrip("/")) or "Antigravity"
+        taken, name, n = set(names.values()), base, 1
+        while name in taken:
+            n += 1
+            name = f"{base} {n}"
+        return name
+
+    async def last_message(self, payload: dict) -> str:
+        path = payload.get("transcriptPath") or self._paths.get(str(payload.get("conversationId") or ""))
+        if not path:
+            return ""
+        return await asyncio.to_thread(self._transcripts.last_message, path)
+
+    async def set_detail(self, sid: str, detail: str) -> None:
+        name = self._watcher.names("antigravity").get(sid)
+        if name and self._watcher.state_of("antigravity", sid) == "waiting":
+            await self._watcher.update("antigravity", sid, name=name, state="waiting", detail=detail)
+
+    async def handle(self, payload: dict) -> int | None:
+        event, sid = payload.get("hookEventName"), payload.get("conversationId")
+        if not isinstance(event, str) or not isinstance(sid, str) or not sid:
+            return None
+        if isinstance(payload.get("transcriptPath"), str) and payload["transcriptPath"]:
+            self._paths[sid] = payload["transcriptPath"]
+        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+        if not cwd and isinstance(payload.get("workspacePaths"), list) and payload["workspacePaths"]:
+            first = payload["workspacePaths"][0]
+            cwd = first if isinstance(first, str) else ""
+        repo = os.path.basename(cwd.rstrip("/"))
+        current = self._watcher.state_of("antigravity", sid)
+        state, detail, quiet, fresh, message = None, "", False, False, ""
+
+        if event == "SessionStart":
+            if current is None:
+                state, quiet = "finished", True
+        elif event == "PreInvocation":
+            inv = payload.get("invocationNum")
+            if inv == 0 or current != "working":
+                state = "working"
+                fresh = inv == 0
+        elif event == "PostToolUse":
+            if current != "working":
+                state = "working"
+        elif event == "Stop":
+            reason = str(payload.get("terminationReason") or "")
+            error = str(payload.get("error") or "").strip()
+            message = payload.get("_beaver_message") if isinstance(payload.get("_beaver_message"), str) else ""
+            if not message and "_beaver_message" not in payload:
+                message = await self.last_message(payload)
+            question = question_in(message, context=True)
+            if reason == "ERROR" or error:
+                state, detail = "error", (error or "Stopped with an error")[:120]
+            elif reason == "USER_CANCELED":
+                state, detail, quiet = "finished", "Interrupted", True
+            elif question:
+                state = "waiting"
+                detail = CHOOSE_ON_SCREEN if payload.get("_beaver_choice") else question
+                fresh = True
+            elif payload.get("fullyIdle") is False:
+                state, detail = "working", "Waiting on a background task"
+            else:
+                state = "finished"
+
+        if state is None:
+            return None
+        name = self._name(sid, cwd, payload.get("lastUserInput"))
+        turned = False if event == "SessionStart" else True
+        return await self._watcher.update(
+            "antigravity", sid, name=name, state=state, detail=detail,
+            tag=make_tag(repo or name), repo=repo, message=message if event == "Stop" else "",
+            fresh=fresh, quiet=quiet, turned=turned,
+        )
 
 
 class DemoDevin:
