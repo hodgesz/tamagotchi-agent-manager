@@ -2,6 +2,7 @@
 """Add or remove the Busy Beaver hooks in Antigravity CLI's global hooks file (~/.gemini/config/hooks.json).
 
     python3 scripts/install_antigravity_hooks.py             add the hooks (keeps a backup of the file)
+    python3 scripts/install_antigravity_hooks.py --approvals   also gate run_command through Busy Beaver approvals
     python3 scripts/install_antigravity_hooks.py --no-answers  notify only; questions are not answered from the beaver
     python3 scripts/install_antigravity_hooks.py --remove    remove only the "busy-beaver" hook entry
     python3 scripts/install_antigravity_hooks.py --dry-run   print only the hook changes, write nothing
@@ -19,16 +20,20 @@ from pathlib import Path
 
 KEY = "busy-beaver"
 HOOK = shlex.quote(str(Path(__file__).resolve().parent / "antigravity_hook.sh"))
+ASK = shlex.quote(str(Path(__file__).resolve().parent / "antigravity_permission_hook.sh"))
 STOP = shlex.quote(str(Path(__file__).resolve().parent / "antigravity_stop_hook.sh"))
 
 
-def build_spec(*, answers: bool) -> dict:
-    return {
+def build_spec(*, answers: bool, approvals: bool = False) -> dict:
+    spec = {
         "SessionStart": [{"type": "command", "command": HOOK, "timeout": 5}],
         "PreInvocation": [{"type": "command", "command": HOOK, "timeout": 5}],
         "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": HOOK, "timeout": 5}]}],
         "Stop": [{"type": "command", "command": STOP if answers else HOOK, "timeout": 90 if answers else 5}],
     }
+    if approvals:
+        spec["PreToolUse"] = [{"matcher": "run_command", "hooks": [{"type": "command", "command": ASK, "timeout": 120}]}]
+    return spec
 
 
 def main() -> None:
@@ -37,6 +42,8 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-answers", action="store_true",
                         help="a turn that ends on a question does not wait for your answer on the beaver")
+    parser.add_argument("--approvals", action="store_true",
+                        help="gate run_command tool calls through Busy Beaver Yes/No approvals")
     config_dir = Path(os.getenv("ANTIGRAVITY_CONFIG_DIR") or Path.home() / ".gemini" / "config").expanduser()
     parser.add_argument("--hooks", type=Path, default=config_dir / "hooks.json")
     args = parser.parse_args()
@@ -50,7 +57,7 @@ def main() -> None:
         raise SystemExit(f"Expected a JSON object in {args.hooks}; left it untouched.")
 
     before = data.get(KEY)
-    after = None if args.remove else build_spec(answers=answers)
+    after = None if args.remove else build_spec(answers=answers, approvals=args.approvals)
 
     if args.dry_run:
         diff = {} if before == after else {KEY: {"remove": before, "add": after}}
