@@ -1,3 +1,7 @@
+# tamagotchi-agent-manager (Busy Beaver fork)
+
+> **Credit:** Built on [Busy Beaver](https://github.com/saharmor/busy-beaver) by **Sahar Mor** (MIT License). All core hardware, desktop, and agent-watcher architecture is Sahar Mor's original work; this fork adds [Antigravity CLI](docs/setup.md#3-connect-your-agents) support (lifecycle hooks, `Stop` replies, `PreToolUse` shell approvals, and daily `AgentDay`/Fed tracking) and tracks upstream updates.
+
 # busy-beaver
 
 Tamagotchi for coding agents.
